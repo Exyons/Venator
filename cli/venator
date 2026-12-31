@@ -3356,14 +3356,33 @@ def cmd_lightbar_anim(args: argparse.Namespace) -> None:
 
 
 def cmd_tui(args: argparse.Namespace) -> None:
-    """Launch the Textual TUI. Searches the usual install paths + a
-    source checkout. Forwards any extra argv straight through.
+    """Start the terminal UI. `--old` starts the previous Python one, which
+    is also used when the new one isn't installed or can't run here.
     """
+    here = Path(__file__).resolve().parent
+    if not args.old:
+        for program in (Path("/usr/local/lib/venator/venator-tui"),
+                        Path("/usr/lib/venator/venator-tui"),
+                        here.parent / "tui-blood" / "build" / "venator-tui"):
+            if not program.is_file():
+                continue
+            env = dict(os.environ)
+            env.setdefault("VENATOR_CLI", str(Path(__file__).resolve()))
+            if (here / "keymaps").is_dir():     # source checkout
+                env.setdefault("VENATOR_SHARE", str(here))
+            try:
+                # --version fails if the system lacks something it needs.
+                subprocess.run([str(program), "--version"], check=True,
+                               capture_output=True, timeout=5)
+                os.execve(program, [str(program)], env)
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"venator: {program} doesn't run here ({e})", file=sys.stderr)
+        print("venator: starting the old Python interface", file=sys.stderr)
     candidates = [
         Path("/usr/local/share/venator/tui/tui.py"),
         Path("/usr/share/venator/tui/tui.py"),
         # Source checkout: alongside cli/venator
-        Path(__file__).resolve().parent.parent / "tui" / "tui.py",
+        here.parent / "tui" / "tui.py",
         # Or under /usr/local/bin's sibling /usr/local/share
         Path(sys.argv[0]).resolve().parent.parent / "share" / "venator" / "tui" / "tui.py",
     ]
@@ -3371,9 +3390,8 @@ def cmd_tui(args: argparse.Namespace) -> None:
     if tui_path is None:
         die("can't find tui.py — install via `sudo make install` "
             "or run from a source checkout (cli/ + tui/ as siblings)")
-    extra = getattr(args, "tui_args", []) or []
     try:
-        os.execvp(sys.executable, [sys.executable, str(tui_path), *extra])
+        os.execvp(sys.executable, [sys.executable, str(tui_path), *args.tui_args])
     except OSError as e:
         die(f"failed to exec TUI: {e}")
 
@@ -4089,10 +4107,12 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- TUI launcher --------------------------------------------------
     tp = sub.add_parser(
         "tui",
-        help="launch the Textual TUI (live keyboard preview + lightbar + "
-             "power + battery tabs)")
+        help="open the terminal interface (lights, power modes); "
+             "--old opens the previous one")
+    tp.add_argument("--old", action="store_true",
+                    help="open the previous Python interface")
     tp.add_argument("tui_args", nargs=argparse.REMAINDER,
-                    help="extra args passed through to tui.py")
+                    help=argparse.SUPPRESS)
     tp.set_defaults(func=cmd_tui)
 
     sub.add_parser(

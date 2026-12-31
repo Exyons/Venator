@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Writing colours straight to the driver while the user drags.
+namespace venator_tui
+
+pub enum KbLive {
+    Solid { color: Rgb, brightness: u8 }
+    Effect { mode: str, color: Rgb, brightness: u8 }
+    Keys { frame: Vec<Rgb>, brightness: u8 }
+}
+
+pub struct BarLive {
+    pub mode: str
+    /// The driver's number for `mode`.
+    pub number: u8
+    pub color: Rgb
+    pub brightness: u8
+    pub speed: u8
+    /// Set when each zone has its own colour.
+    pub zones: Option<Vec<Rgb>>
+}
+
+/// A value to write, numbered so the app can tell when the hardware has it.
+@derive(Copy)
+pub struct Live<T> {
+    pub seq: u64
+    pub value: T
+}
+
+/// Takes everything waiting in the channel and keeps only the last value.
+pub fn newest<T: std.Portable>(move first: Live<T>, ch: std.sync.Channel<Live<T>>) -> Live<T> {
+    let last = first
+    while true {
+        match move ch.try_recv() {
+            .Ok(next) => last = next,
+            .Err(_) => break,
+        }
+    }
+    last
+}
+
+/// Writes values until the channel is closed. Values that arrive during a
+/// write replace each other, so a slow device never builds up a queue.
+pub fn writer_loop<T: std.Portable>(
+    ch: std.sync.Channel<Live<T>>,
+    write: T -> Option<str>,
+    report: (u64, Option<str>) -> (),
+) {
+    while true {
+        match move (try ch.recv()) {
+            .Ok(first) => {
+                let job = newest(move first, ch)
+                report(job.seq, write(job.value))
+            },
+            .Err(_) => break,
+        }
+    }
+}
+
+pub fn write_keyboard(p: Paths, v: KbLive) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(p.sys, "class/venator/keyboard0")
+    let (mode, brightness) = match v {
+        .Solid { brightness, .. } => ("static", brightness),
+        .Effect { mode, brightness, .. } => (mode.clone(), brightness),
+        .Keys { frame, brightness } => {
+            let raw = Vec.with_capacity<u8>(CELLS * 3)
+            for c in frame {
+                raw.push(c.r)
+                raw.push(c.g)
+                raw.push(c.b)
+            }
+            poke(std.path.join(dir, "frame"), raw)?
+            ("perkey", brightness)
+        },
+    }
+    poke(std.path.join(dir, "mode"), "$mode\n")?
+    match v {
+        .Solid { color, .. } | .Effect { color, .. } => poke(std.path.join(dir, "color"), "${color.hex()}\n")?,
+        .Keys { .. } => (),
+    }
+    poke(std.path.join(dir, "brightness"), "$brightness\n")?
+    poke(std.path.join(dir, "apply"), "1\n")?
+}
+
+pub fn write_lightbar(p: Paths, v: BarLive) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(p.sys, "class/venator/lightbar0")
+    if v.zones is .Some(zones) {
+        let words: Vec<str> = []
+        for c in zones { words.push(c.digits()) }
+        poke(std.path.join(dir, "zone_colors"), "${std.text.join(words, " ")}\n")?
+    }
+    let c = v.color
+    poke(std.path.join(dir, "set"), "${v.number} ${v.brightness} ${v.speed} ${c.r} ${c.g} ${c.b}\n")?
+}

@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Reading the hardware's state from /sys, and writing to it in place.
+namespace venator_tui
+
+pub const CELLS: u64 = 128
+
+pub struct Paths {
+    pub sys: str
+    pub proc: str
+    pub config: str
+    pub cache: str
+    pub share: Vec<str>
+    pub cli: str
+}
+
+@derive(Eq)
+pub struct Keyboard {
+    pub mode: str
+    pub color: Rgb
+    pub brightness: u8
+    pub speed: Option<u8>
+    pub direction: Option<str>
+    pub modes: Vec<str>
+    pub frame: Vec<Rgb>
+}
+
+/// `zones` is empty when the driver can't colour them separately.
+@derive(Eq)
+pub struct Lightbar {
+    pub mode: str
+    pub color: Rgb
+    pub brightness: u8
+    pub speed: u8
+    pub zones: Vec<Rgb>
+    pub modes: Vec<(u8, str)>
+}
+
+@derive(Eq)
+pub struct Battery {
+    pub percent: Option<u8>
+    pub status: str
+    pub limit: Option<bool>
+    pub calibrating: Option<bool>
+    pub usb_off: Option<u8>
+    pub info: Vec<(str, str)>
+}
+
+@derive(Eq)
+pub struct State {
+    pub keyboard: Option<Keyboard>
+    pub lightbar: Option<Lightbar>
+    pub battery: Battery
+    pub profile: Option<str>
+    pub profiles: Vec<str>
+    pub on_ac: Option<bool>
+    pub fans: Vec<u32>
+    pub temps: Vec<(str, i32)>
+    pub overdrive: Option<bool>
+    /// A `venator` animation is painting the keyboard.
+    pub animation: bool
+}
+
+/// The real locations. Each part can be replaced for testing.
+pub fn system_paths() -> Paths needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let share: Vec<str> = ["/usr/local/share/venator", "/usr/share/venator"]
+    if std.sys.Env.var("VENATOR_SHARE") is .Some(dir) { share = [dir.clone()] }
+    Paths {
+        sys: std.sys.Env.var("VENATOR_SYS") ?? "/sys"
+        proc: "/proc"
+        config: std.sys.Env.var("VENATOR_CONFIG") ?? std.path.join(home, ".config/venator")
+        cache: std.sys.Env.var("VENATOR_CACHE") ?? std.path.join(home, ".cache/venator")
+        share: move share
+        cli: std.sys.Env.var("VENATOR_CLI") ?? "venator"
+    }
+}
+
+/// Writes into an existing file. The usual write functions replace the file
+/// by renaming, which /sys doesn't allow.
+pub fn poke(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .WriteOnly)?
+    let done = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    done?
+}
+
+/// A file's first line, trimmed, or `.None` if it can't be read.
+priv fn read_line(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, name))
+    let .Some(t) = text else { return .None }
+    let end = t.find("\n") ?? t.len()
+    .Some(t[..end].trim())
+}
+
+priv fn read_int(dir: str, name: str) -> Option<i64> needs { std.sys.Fs } {
+    let .Some(text) = read_line(dir, name) else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(text)
+    n
+}
+
+priv fn read_byte(dir: str, name: str) -> Option<u8> needs { std.sys.Fs } {
+    let .Some(n) = read_int(dir, name) else { return .None }
+    if n < 0 || n > 255 { return .None }
+    .Some(n.to_u8())
+}
+
+priv fn read_flag(dir: str, name: str) -> Option<bool> needs { std.sys.Fs } {
+    let .Some(n) = read_int(dir, name) else { return .None }
+    .Some(n != 0)
+}
+
+/// The names in a folder, sorted; empty if it isn't there.
+pub fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let found = try std.sys.Fs.list(dir)
+    if found is .Ok(entries) {
+        for e in entries { names.push(e.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+/// 384 raw bytes become 128 colours; missing bytes count as 0.
+pub fn frame_from_bytes(bytes: [u8]) -> Vec<Rgb> {
+    let out = Vec.with_capacity<Rgb>(CELLS)
+    for i in 0..CELLS {
+        let c: [u8; 3] = [0, 0, 0]
+        for k in 0..3 {
+            if i * 3 + k < bytes.len() { c[k] = bytes[i * 3 + k] }
+        }
+        out.push(Rgb { r: c[0], g: c[1], b: c[2] })
+    }
+    out
+}
+
+priv fn read_keyboard(class: str) -> Option<Keyboard> needs { std.sys.Fs } {
+    let dir = ""
+    for name in names_in(class) {
+        if name.starts_with("keyboard") {
+            dir = std.path.join(class, name)
+            break
+        }
+    }
+    if dir.is_empty() { return .None }
+    let raw = try std.sys.Fs.read(std.path.join(dir, "frame"))
+    let frame = match raw {
+        .Ok(bytes) => frame_from_bytes(bytes.view_of()),
+        .Err(_) => frame_from_bytes([]),
+    }
+    let speed = read_byte(dir, "speed")
+    .Some(Keyboard {
+        mode: read_line(dir, "mode") ?? ""
+        color: parse_rgb(read_line(dir, "color") ?? "") ?? BLACK
+        brightness: read_byte(dir, "brightness") ?? 0
+        speed
+        direction: read_line(dir, "direction")
+        modes: std.text.split_whitespace(read_line(dir, "info/available_modes") ?? "")
+        frame: move frame
+    })
+}
+
+/// Lines such as `0xfe zones` become `(254, "zones")`; anything else is skipped.
+pub fn parse_bar_modes(text: str) -> Vec<(u8, str)> {
+    let out: Vec<(u8, str)> = []
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() != 2 || words[0].len() != 4 || !words[0].starts_with("0x") { continue }
+        let .Some(hi) = hex_digit(words[0].byte(2)) else { continue }
+        let .Some(lo) = hex_digit(words[0].byte(3)) else { continue }
+        out.push((hi * 16 + lo, words[1].clone()))
+    }
+    out
+}
+
+/// Every zone's colour, or nothing at all if one of them can't be read.
+priv fn read_zones(dir: str) -> Vec<Rgb> needs { std.sys.Fs } {
+    let out: Vec<Rgb> = []
+    if read_int(dir, "zone_count") is .None { return out }
+    for word in std.text.split_whitespace(read_line(dir, "zone_colors") ?? "") {
+        let .Some(c) = parse_rgb(word) else { return [] }
+        out.push(c)
+    }
+    out
+}
+
+priv fn read_lightbar(class: str) -> Option<Lightbar> needs { std.sys.Fs } {
+    let dir = std.path.join(class, "lightbar0")
+    if !(std.sys.Fs.exists(dir) ?? false) { return .None }
+    .Some(Lightbar {
+        mode: read_line(dir, "mode") ?? ""
+        color: parse_rgb(read_line(dir, "color") ?? "") ?? BLACK
+        brightness: read_byte(dir, "brightness") ?? 0
+        speed: read_byte(dir, "speed") ?? 0
+        zones: read_zones(dir)
+        modes: parse_bar_modes(std.sys.Fs.read_text(std.path.join(dir, "modes")) ?? "")
+    })
+}
+
+priv fn read_battery(class: str, supplies: str, names: Vec<str>, last: Option<State>) -> Battery needs { std.sys.Fs } {
+    let ours = std.path.join(class, "battery0")
+    let bat = ""
+    for name in names {
+        if name.starts_with("BAT") {
+            bat = std.path.join(supplies, name)
+            break
+        }
+    }
+    let info: Vec<(str, str)> = []
+    let percent: Option<u8> = .None
+    let status = ""
+    if !bat.is_empty() {
+        percent = read_byte(bat, "capacity")
+        status = read_line(bat, "status") ?? ""
+        // Each of these takes 0.15 ms, and they hardly ever change.
+        if last is .None { for key in ["manufacturer", "model_name", "technology", "charge_full", "charge_full_design"] {
+            if read_line(bat, key) is .Some(v) { info.push((key.clone(), v.clone())) }
+        } }
+    }
+    if last is .Some(old) {
+        return Battery {
+            percent
+            status: move status
+            limit: old.battery.limit
+            calibrating: old.battery.calibrating
+            usb_off: old.battery.usb_off
+            info: old.battery.info.clone()
+        }
+    }
+    // Boards in mainline acer_wmi_battery's list have these beside the battery.
+    let limit = read_flag(ours, "health_mode")
+    if limit.is_none() && !bat.is_empty() { limit = read_flag(bat, "health_mode") }
+    let calibrating = read_flag(ours, "calibration_mode")
+    if calibrating.is_none() && !bat.is_empty() { calibrating = read_flag(bat, "calibration_mode") }
+    Battery {
+        percent
+        status: move status
+        limit
+        calibrating
+        usb_off: read_byte(std.path.join(class, "usb0"), "off_charging")
+        info: move info
+    }
+}
+
+/// `.None` when the machine has no charger we can see.
+priv fn read_on_ac(supplies: str, names: Vec<str>) -> Option<bool> needs { std.sys.Fs } {
+    let found = false
+    for name in names {
+        let dir = std.path.join(supplies, name)
+        let .Some(kind) = read_line(dir, "type") else { continue }
+        if kind == "Battery" { continue }
+        let .Some(online) = read_int(dir, "online") else { continue }
+        found = true
+        if online == 1 { return .Some(true) }
+    }
+    if found { .Some(false) } else { .None }
+}
+
+priv fn read_temp(dir: str, name: str) -> Option<i32> needs { std.sys.Fs } {
+    let .Some(n) = read_int(dir, name) else { return .None }
+    // A sleeping GPU reports exactly 0.
+    if n == 0 || n < -100_000 || n > 250_000 { return .None }
+    .Some((n / 1000).to_i32())
+}
+
+/// The background process may also be the keyboard timeout, which is harmless.
+priv fn animation_running(p: Paths) -> bool needs { std.sys.Fs } {
+    let .Some(pid) = read_line(p.cache, "background.pid") else { return false }
+    let n: Option<u64> = try std.text.parse_u64(pid)
+    let .Some(number) = n else { return false }
+    let args = try std.sys.Fs.read(std.path.join(p.proc, "$number/cmdline"))
+    match args {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()).contains("--anim"),
+        .Err(_) => false,
+    }
+}
+
+pub fn read_state(p: Paths) -> State needs { std.sys.Fs } { read_with(p, .None, true) }
+
+/// Like `read_state`, but keeps the values that only `venator` changes. The
+/// firmware takes 5 to 10 ms of processor time for each of them, and for the
+/// power mode, which can be left out too.
+pub fn read_quick(p: Paths, last: State, profile: bool) -> State needs { std.sys.Fs } { read_with(p, .Some(last.clone()), profile) }
+
+priv fn read_with(p: Paths, last: Option<State>, read_profile: bool) -> State needs { std.sys.Fs } {
+    let class = std.path.join(p.sys, "class/venator")
+    let acpi = std.path.join(p.sys, "firmware/acpi")
+    let supplies = std.path.join(p.sys, "class/power_supply")
+    let supply_names = names_in(supplies)
+    let fans: Vec<u32> = []
+    let temps: Vec<(str, i32)> = []
+    let hwmon = std.path.join(p.sys, "class/hwmon")
+    for name in names_in(hwmon) {
+        let dir = std.path.join(hwmon, name)
+        let .Some(chip) = read_line(dir, "name") else { continue }
+        if chip == "acer" {
+            for file in ["fan1_input", "fan2_input", "fan3_input", "fan4_input"] {
+                if read_int(dir, file) is .Some(rpm) {
+                    if rpm >= 0 && rpm <= 100_000 { fans.push(rpm.to_u32()) }
+                }
+            }
+            if read_temp(dir, "temp1_input") is .Some(t) { temps.push(("cpu", t)) }
+            if read_temp(dir, "temp2_input") is .Some(t) { temps.push(("gpu", t)) }
+            if read_temp(dir, "temp3_input") is .Some(t) { temps.push(("chassis", t)) }
+        } else if chip == "coretemp" || chip == "k10temp" {
+            if read_temp(dir, "temp1_input") is .Some(t) { temps.push(("cpu_pkg", t)) }
+        } else if chip == "nvme" {
+            if read_temp(dir, "temp1_input") is .Some(t) { temps.push(("nvme", t)) }
+        }
+    }
+    let profile: Option<str> = .None
+    if last is .Some(old) && !read_profile {
+        profile = old.profile.clone()
+    } else {
+        profile = read_line(acpi, "platform_profile")
+    }
+    State {
+        keyboard: read_keyboard(class)
+        lightbar: read_lightbar(class)
+        battery: read_battery(class, supplies, supply_names, last)
+        profile: move profile
+        profiles: std.text.split_whitespace(read_line(acpi, "platform_profile_choices") ?? "")
+        on_ac: read_on_ac(supplies, supply_names)
+        fans: move fans
+        temps: move temps
+        overdrive: if last is .Some(old) { old.overdrive } else { read_flag(std.path.join(class, "gaming0"), "lcd_overdrive") }
+        animation: animation_running(p)
+    }
+}

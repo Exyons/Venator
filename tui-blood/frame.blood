@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What surrounds every screen: readings, power modes, tabs and help.
+namespace venator_tui
+
+pub const MIN_COLS: u16 = 60
+pub const MIN_ROWS: u16 = 20
+
+/// Whether the big logo fits.
+priv fn big(a: App) -> bool { a.cols >= 80 && a.rows >= 28 }
+
+priv fn temperatures(a: App, mut v: tui.View<Action>, p: Palette) {
+    for t in a.hw.temps {
+        if t.0 == "cpu" || t.0 == "gpu" {
+            let hot = if t.1 >= 90 { p.error } else if t.1 >= 80 { p.warn } else { p.fg }
+            v.rich { mut v =>
+                v.span(if t.0 == "cpu" { "CPU " } else { "GPU " }, foreground: p.muted, background: p.bg)
+                v.span("${t.1}°", foreground: hot, background: p.bg)
+            }
+        }
+    }
+}
+
+priv fn fans(a: App, mut v: tui.View<Action>, p: Palette) {
+    if a.hw.fans.is_empty() { return }
+    let text: str = ""
+    for rpm in a.hw.fans { text.push(if text.is_empty() { "$rpm" } else { "/$rpm" }) }
+    v.rich { mut v =>
+        v.span("fans ", foreground: p.muted, background: p.bg)
+        v.span(text, foreground: p.fg, background: p.bg)
+    }
+}
+
+priv fn charge(a: App, mut v: tui.View<Action>, p: Palette) {
+    let power: str = match a.hw.on_ac {
+        .Some(true) => "AC ",
+        .Some(false) => "battery ",
+        .None => "",
+    }
+    if a.hw.battery.percent is .Some(n) { power.push("$n%") }
+    v.text(power, foreground: p.fg, background: p.bg)
+}
+
+priv fn header(a: App, mut v: tui.View<Action>, p: Palette) {
+    if !big(a) {
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            v.text("VENATOR", foreground: p.accent, background: p.bg, bold: true)
+            v.spacer(.Fill, .fixed(1))
+            temperatures(a, mut v, p)
+            fans(a, mut v, p)
+            charge(a, mut v, p)
+        }
+        return
+    }
+    v.row(width: .Fill, height: .fixed(LOGO_HEIGHT)) { mut v =>
+        v.canvas("logo", tag: TAG_LOGO, width: .fixed(LOGO_WIDTH), height: .fixed(LOGO_HEIGHT), background: p.bg)
+        v.col(width: .Fill, height: .fixed(LOGO_HEIGHT)) { mut v =>
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+                v.spacer(.Fill, .fixed(1))
+                temperatures(a, mut v, p)
+            }
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                v.spacer(.Fill, .fixed(1))
+                fans(a, mut v, p)
+            }
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                v.spacer(.Fill, .fixed(1))
+                charge(a, mut v, p)
+            }
+        }
+    }
+    v.spacer(.fixed(1), .fixed(1))
+}
+
+pub fn power_name(raw: str) -> Option<str> {
+    match raw {
+        "low-power" => .Some("Eco"),
+        "quiet" => .Some("Quiet"),
+        "balanced" => .Some("Balanced"),
+        "balanced-performance" => .Some("Performance"),
+        "performance" => .Some("Turbo"),
+        _ => .None,
+    }
+}
+
+priv fn power_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text("POWER", foreground: p.muted, background: p.bg)
+        let now = a.power()
+        for raw in a.hw.profiles {
+            if power_name(raw) is .Some(name) {
+                chip(mut v, p, Chip { key: "power-$raw", label: name.clone(), on: raw == now, action: .Power { name: raw.clone() } })
+            }
+        }
+        if a.hw.profiles.is_empty() { v.text("not available", foreground: p.muted, background: p.bg) }
+    }
+}
+
+priv fn status(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        if a.quitting {
+            v.text("Saving…  (q again quits now)", foreground: p.fg, background: p.bg)
+        } else if a.message is .Some(text) {
+            let end = text.find("\n") ?? text.len()
+            v.text_untrusted(text[..end], foreground: p.error, background: p.bg, width: .Fill)
+        } else if a.typing.is_some() {
+            v.text("Enter to use it, Esc to cancel", foreground: p.muted, background: p.bg)
+        } else {
+            rule(mut v, p)
+        }
+    }
+}
+
+const SCREENS: [(Screen, str); 6] = [(.Lights, "Lights"), (.Keyboard, "Keyboard"), (.Scenes, "Scenes"), (.Power, "Power"), (.Battery, "Battery"), (.System, "System")]
+
+priv fn footer(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        for i in 0..6 {
+            let (screen, name) = SCREENS[i]
+            let text = if a.cols < 70 { name.clone() } else { "${i + 1} $name" }
+            chip(mut v, p, Chip { key: "tab-$i", label: move text, on: a.screen == screen, action: .Go { screen } })
+        }
+        v.spacer(.Fill, .fixed(1))
+        chip(mut v, p, Chip { key: "help-button", label: "?", on: false, action: .Help })
+    }
+}
+
+const HELP: [(str, str); 11] = [
+    ("1-6", "screens"), ("arrows, Tab", "move"), ("left, right", "change a slider"), ("Enter", "choose")
+    ("#", "type a colour"), ("k", "type key names (Keyboard)"), ("b", "change both (Lights)"), ("p", "power modes")
+    ("t", "theme"), ("mouse", "click, or drag sliders and keys"), ("q, Esc", "quit")
+]
+
+priv fn help(mut v: tui.View<Action>, p: Palette) {
+    v.overlay("help", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, 0)) { mut v =>
+        for h in HELP {
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                v.text(h.0, foreground: p.accent, background: p.bg, width: .fixed(14), bold: true)
+                v.text(h.1, foreground: p.fg, background: p.bg)
+            }
+        }
+    }
+}
+
+pub fn draw(a: App, mut v: tui.View<Action>) {
+    let p = palette(a.prefs.theme, a.kb)
+    if a.cols < MIN_COLS || a.rows < MIN_ROWS {
+        v.col(width: .Fill, height: .Fill, background: p.bg, clip: true) { mut v =>
+            v.text("Venator needs a larger window (60x20).", foreground: p.fg, background: p.bg, width: .Fill)
+        }
+        return
+    }
+    v.col(width: .Fill, height: .Fill, background: p.bg, padding: tui.Insets.x(1)) { mut v =>
+        header(a, mut v, p)
+        power_row(a, mut v, p)
+        rule(mut v, p)
+        v.scroll("body", width: .Fill, height: .Fill, offset_y: a.scroll, background: p.bg, scrollbar: false) { mut v =>
+            if a.screen == .Lights {
+                lights(a, mut v, p)
+            } else if a.screen == .Keyboard {
+                keyboard(a, mut v, p)
+            } else {
+                v.text("This screen isn't built yet.", foreground: p.fg, background: p.bg, bold: true)
+                v.text("Until then: venator tui --old", foreground: p.muted, background: p.bg)
+            }
+        }
+        status(a, mut v, p)
+        footer(a, mut v, p)
+    }
+    if a.help { help(mut v, p) }
+}

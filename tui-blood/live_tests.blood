@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+const MS: u64 = 1_000_000
+
+/// Runs a writer over a fake device that takes `cost_ms` per write.
+/// Returns the values written, the numbers reported and any errors.
+priv fn drive(cost_ms: u64, count: u64, fail_on: u64, pause_ms: u64) -> (Vec<u64>, Vec<u64>, Vec<str>, u64)
+    needs { std.tasks.Tasks, std.sys.Clock } {
+    let jobs = std.sync.Channel.new<Live<u64>>(0)
+    let written = std.sync.Channel.new<u64>(0)
+    let reports = std.sync.Channel.new<(u64, Option<str>)>(0)
+    let sending: u64 = 0
+    scope {
+        let worker = fork {
+            writer_loop(jobs, { v =>
+                let _ = try std.tasks.sleep(std.time.millis(cost_ms.to_i64()))
+                if v == fail_on { return .Some("write $v failed") }
+                let _ = written.try_send(v)
+                .None
+            }, { seq, error =>
+                let _ = reports.try_send((seq, error.clone()))
+            })
+        }
+        let start = std.sys.Clock.now()
+        for i in 1..=count {
+            let _ = jobs.try_send(Live { seq: i, value: i })
+            if pause_ms > 0 { let _ = try std.tasks.sleep(std.time.millis(pause_ms.to_i64())) }
+        }
+        sending = std.sys.Clock.now() - start
+        jobs.close()
+        let _ = worker.join()
+    }
+    std.sync.Channel.release(jobs)
+    let seqs: Vec<u64> = []
+    let errors: Vec<str> = []
+    for r in std.sync.Channel.into_vec(move reports) {
+        seqs.push(r.0)
+        if r.1 is .Some(e) { errors.push(e.clone()) }
+    }
+    (std.sync.Channel.into_vec(move written), move seqs, move errors, sending)
+}
+
+test "only the newest value is written" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (written, seqs, _, _) = drive(50, 100, 0, 0)
+        assert written.len() <= 3
+        assert written[written.len() - 1] == 100
+        assert seqs[seqs.len() - 1] == 100
+        assert seqs.len() == written.len()
+    }
+}
+
+test "sending never waits for the hardware, and closing still writes the last value" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (written, _, _, sending) = drive(200, 100, 0, 0)
+        assert sending < 5 * MS
+        assert written[written.len() - 1] == 100
+    }
+}
+
+test "a failed write is reported once and the next still happens" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (written, seqs, errors, _) = drive(1, 3, 2, 30)
+        assert written == [1, 3]
+        assert seqs == [1, 2, 3]
+        assert errors == ["write 2 failed"]
+    }
+}
+
+priv fn text_of(p: Paths, rel: str) -> str needs { std.sys.Fs } {
+    read_line(std.path.join(p.sys, "class/venator"), rel) ?? "?"
+}
+
+test "keyboard bytes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        write_keyboard(p, KbLive.Solid { color: rgb("#00ff80"), brightness: 90 })?
+        assert text_of(p, "keyboard0/mode") == "static"
+        assert text_of(p, "keyboard0/color") == "#00ff80"
+        assert text_of(p, "keyboard0/brightness") == "90"
+        assert text_of(p, "keyboard0/apply") == "1"
+
+        write_keyboard(p, KbLive.Effect { mode: "breathing", color: rgb("#123456"), brightness: 7 })?
+        assert text_of(p, "keyboard0/mode") == "breathing"
+        assert text_of(p, "keyboard0/color") == "#123456"
+        assert text_of(p, "keyboard0/brightness") == "7"
+
+        let frame: Vec<Rgb> = Vec.filled(CELLS, rgb("#010203"))
+        write_keyboard(p, KbLive.Keys { frame: move frame, brightness: 255 })?
+        assert text_of(p, "keyboard0/mode") == "perkey"
+        assert text_of(p, "keyboard0/color") == "#123456"
+        let raw = std.sys.Fs.read(std.path.join(p.sys, "class/venator/keyboard0/frame"))?
+        assert raw.len() == 384
+        assert raw[0] == 1 && raw[1] == 2 && raw[383] == 3
+    }
+}
+
+test "lightbar bytes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        write_lightbar(p, BarLive { mode: "static", number: 255, color: rgb("#c800ff"), brightness: 60, speed: 9, zones: .None })?
+        assert text_of(p, "lightbar0/set") == "255 60 9 200 0 255"
+        assert text_of(p, "lightbar0/zone_colors") == "ff0000 00ff00 0000ff"
+        let zones: Vec<Rgb> = [rgb("#ff0000"), rgb("#00ff00"), rgb("#0000fe")]
+        write_lightbar(p, BarLive { mode: "zones", number: 254, color: rgb("#c800ff"), brightness: 100, speed: 5, zones: .Some(zones) })?
+        assert text_of(p, "lightbar0/set") == "254 100 5 200 0 255"
+        assert text_of(p, "lightbar0/zone_colors") == "ff0000 00ff00 0000fe"
+    }
+}
+
+test "writing without a driver fails instead of creating files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = paths_in(tmp.path())
+        assert (try write_keyboard(p, KbLive.Solid { color: BLACK, brightness: 1 })).is_err()
+        assert !std.sys.Fs.exists(p.sys)?
+    }
+}

@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+const PROFILES: [str; 5] = ["low-power", "quiet", "balanced", "balanced-performance", "performance"]
+
+/// A machine with everything, without touching any files.
+priv fn machine() -> State {
+    let profiles: Vec<str> = []
+    for p in PROFILES { profiles.push(p.clone()) }
+    State {
+        keyboard: .Some(Keyboard {
+            mode: "static", color: rgb("#c800ff"), brightness: 200, speed: .Some(5), direction: .Some("right")
+            modes: std.text.split_whitespace("off static breathing rainbow snake ripple neon rain explosion pulse stars meteor aura perkey")
+            frame: Vec.filled(CELLS, BLACK)
+        })
+        lightbar: .Some(Lightbar {
+            mode: "static", color: rgb("#ff0000"), brightness: 100, speed: 5
+            zones: [rgb("#ff0000"), rgb("#00ff00"), rgb("#0000ff")]
+            modes: parse_bar_modes("0x00 off\n0x01 breathing\n0x02 neon\n0x03 rainbow\n0x04 wave\n0x05 ripple\n0x06 scanner\n0x07 strobe\n0xff static\n0xfe zones")
+        })
+        battery: Battery { percent: .Some(80), status: "Not charging", limit: .Some(true), calibrating: .Some(false), usb_off: .Some(20), info: [] }
+        profile: .Some("balanced"), profiles: move profiles, on_ac: .Some(true)
+        fans: [1782, 1763], temps: [("cpu", 48), ("gpu", 44)], overdrive: .Some(false), animation: false
+    }
+}
+
+priv fn small_keymap() -> Keymap { Keymap { cells: [("W", 21), ("A", 20), ("S", 26), ("D", 32), ("Space", 24)] } }
+
+priv fn ready() -> App {
+    let a = App.new(machine(), Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    a
+}
+
+priv fn kind_of(e: Effect) -> str {
+    match e {
+        .LiveKeyboard { .. } => "kb",
+        .LiveLightbar { .. } => "bar",
+        .Run { .. } => "run",
+        .SavePrefs => "prefs",
+        .Quit => "quit",
+    }
+}
+
+priv fn count(list: Vec<Effect>, kind: str) -> u64 {
+    let n: u64 = 0
+    for e in list { if kind_of(e) == kind { n += 1 } }
+    n
+}
+
+/// The arguments of the commands in a list, joined with spaces.
+priv fn runs(list: Vec<Effect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in list { if e is .Run { job } { out.push(std.text.join(job.args, " ")) } }
+    out
+}
+
+priv fn done(error: Option<str>) -> Event { Event.Finished { done: Done { args: [], error: error.clone() } } }
+
+priv fn written(target: SaveTag, seq: u64) -> Event { Event.Written { target, seq, error: .None } }
+
+priv fn mode_of(a: App) -> str { if a.kb is .Some(kb) { kb.mode.clone() } else { "none" } }
+
+priv fn color_of(a: App) -> str { if a.kb is .Some(kb) { kb.color.hex() } else { "none" } }
+
+test "drag then release" {
+    let a = ready()
+    let live: u64 = 0
+    for i in 0..20 {
+        let out = a.act(.SetSlider { slider: .Hue, at: i.to_f32() / 40.0 }, 0)
+        live += count(out, "kb")
+        assert count(out, "run") == 0
+    }
+    assert live == 20
+    let out = a.act(.Release, 0)
+    // The last write hasn't reached the hardware yet.
+    assert count(out, "run") == 0
+    assert count(out, "prefs") == 1
+    let (_, early) = a.receive(written(.Keyboard, 19))
+    assert count(early, "run") == 0
+    let (_, late) = a.receive(written(.Keyboard, 20))
+    assert runs(late) == ["rgb static ${color_of(a)} --brightness 200 --timeout 0"]
+    assert a.receive(done(.None)).1.is_empty()
+    assert a.prefs.recent[0].hex() == color_of(a)
+}
+
+test "an unmoved mouse writes nothing" {
+    let a = ready()
+    assert count(a.act(.SetSlider { slider: .Hue, at: 0.25 }, 0), "kb") == 1
+    assert count(a.act(.SetSlider { slider: .Hue, at: 0.25 }, 0), "kb") == 0
+}
+
+test "a grey keyboard gets a colour as soon as the hue moves" {
+    let s = machine()
+    s.keyboard = board("static", "#ffffff")
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.0 }, 0)
+    assert color_of(a) == "#ff0000"
+}
+
+test "arrow keys save after a pause" {
+    let a = ready()
+    assert count(a.act(.Adjust { slider: .Brightness, by: 1 }, 1000), "kb") == 1
+    let _ = a.act(.Adjust { slider: .Brightness, by: 1 }, 100 * MS)
+    let _ = a.receive(written(.Keyboard, 2))
+    assert a.deadline() == .Some(400 * MS)
+    assert runs(a.tick(399 * MS)).is_empty()
+    assert runs(a.tick(400 * MS)).len() == 1
+    assert a.deadline() == .None
+}
+
+test "change both" {
+    let a = ready()
+    let _ = a.act(.ToggleBoth, 0)
+    let out = a.act(.Hex { text: "#00ff80" }, 0)
+    assert count(out, "kb") == 1 && count(out, "bar") == 1
+    let (_, first) = a.receive(written(.Keyboard, 1))
+    assert runs(first) == ["rgb static #00ff80 --brightness 200 --timeout 0"]
+    let _ = a.receive(written(.Lightbar, 1))
+    let (_, second) = a.receive(done(.None))
+    assert runs(second) == ["lightbar set --mode static --color 00ff80 --brightness 100 --speed 5"]
+}
+
+test "rainbow becomes static, breathing keeps its effect" {
+    let a = ready()
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    let _ = a.act(.Hex { text: "00ff80" }, 0)
+    assert mode_of(a) == "static"
+    let _ = a.act(.Effect { name: "breathing" }, 0)
+    let _ = a.act(.Hex { text: "#ff0000" }, 0)
+    assert mode_of(a) == "breathing"
+}
+
+test "one zone changes on its own" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 1 } }, 0)
+    let out = a.act(.Hex { text: "#112233" }, 0)
+    assert count(out, "kb") == 0 && count(out, "bar") == 1
+    let (_, after) = a.receive(written(.Lightbar, 1))
+    assert runs(after) == ["lightbar zones ff0000 112233 ff0000 --brightness 100"]
+}
+
+/// The zones as the app shows them, such as `ff0000 00ff00 0000ff`.
+priv fn zones_of(a: App) -> str {
+    let words: Vec<str> = []
+    if a.bar is .Some(bar) { for c in bar.zones { words.push(c.digits()) } }
+    std.text.join(words, " ")
+}
+
+test "a zone of a one-colour lightbar changes alone, the others stay as they look" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 1 } }, 0)
+    // The bar is red now; the stored zones are something older.
+    assert a.colour().hex() == "#ff0000"
+    let _ = a.act(.Hex { text: "#112233" }, 0)
+    assert zones_of(a) == "ff0000 112233 ff0000"
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 2 } }, 0)
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    assert zones_of(a) == "ff0000 112233 00ffff"
+}
+
+test "after choosing the zones effect, a colour goes to one zone" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+    let _ = a.act(.Effect { name: "zones" }, 0)
+    assert a.target == Target.Zone { index: 0 }
+    // Zones chosen earlier come back.
+    assert zones_of(a) == "ff0000 00ff00 0000ff"
+    let _ = a.act(.Hex { text: "#112233" }, 0)
+    assert zones_of(a) == "112233 00ff00 0000ff"
+}
+
+test "zones that were never set start with the colour of the lightbar" {
+    let s = machine()
+    if s.lightbar is .Some(old) {
+        let bar = old.clone()
+        bar.color = rgb("#a800ff")
+        bar.zones = [rgb("#ff0000"), rgb("#ff0000"), rgb("#ff0000")]
+        s.lightbar = .Some(move bar)
+    }
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+    let _ = a.act(.Effect { name: "zones" }, 0)
+    assert zones_of(a) == "a800ff a800ff a800ff"
+}
+
+test "painting keys, by clicking and by name" {
+    let a = ready()
+    let _ = a.act(.ToggleKey { cell: 21 }, 0)
+    let _ = a.act(.DragKey { cell: 20 }, 0)
+    let _ = a.act(.Release, 0)
+    let out = a.act(.Hex { text: "#112233" }, 0)
+    assert count(out, "kb") == 1
+    let .Some(kb) = a.kb else { fail std.NotFound {} }
+    assert kb.mode == "perkey"
+    assert kb.frame[21].hex() == "#112233" && kb.frame[20].hex() == "#112233"
+    // The other keys keep the colour the keyboard had.
+    assert kb.frame[32].hex() == "#c800ff"
+
+    let _ = a.act(.KeyNames { text: "w, D" }, 0)
+    assert a.target == Target.Keys { cells: [21, 32] }
+    let _ = a.act(.KeyNames { text: "W, Banana" }, 0)
+    assert (a.message ?? "").contains("Banana")
+
+    let _ = a.act(.ResetKeys, 0)
+    assert mode_of(a) == "static" && color_of(a) == "#c800ff"
+    assert a.target == Target.Keyboard
+}
+
+test "keys can be coloured one at a time by clicking them again" {
+    let a = ready()
+    let _ = a.act(.Go { screen: .Keyboard }, 0)
+    let _ = a.act(.ToggleKey { cell: 21 }, 0)
+    let _ = a.act(.Release, 0)
+    let _ = a.act(.Hex { text: "#112233" }, 0)
+    let _ = a.act(.ToggleKey { cell: 21 }, 0)
+    let _ = a.act(.Release, 0)
+    assert !a.key_selected(21)
+    // Nothing is selected now, so a colour must not reach the whole keyboard.
+    assert a.target != Target.Keyboard
+    for action in [Action.SetSlider { slider: .Hue, at: 0.3 }, Action.SetSlider { slider: .Saturation, at: 0.3 }, Action.Hex { text: "#445566" }] {
+        assert count(a.act(action, 0), "kb") == 0
+        assert (a.message ?? "").contains("Click a key")
+        let _ = a.act(.Release, 0)
+    }
+    let _ = a.act(.ToggleKey { cell: 20 }, 0)
+    let _ = a.act(.Release, 0)
+    let _ = a.act(.Hex { text: "#778899" }, 0)
+    let .Some(kb) = a.kb else { fail std.NotFound {} }
+    assert kb.frame[21].hex() == "#112233" && kb.frame[20].hex() == "#778899"
+    assert kb.frame[32].hex() == "#c800ff"
+}
+
+test "clicking one of several selected keys again leaves the others" {
+    let a = ready()
+    let _ = a.act(.KeyNames { text: "W A" }, 0)
+    let _ = a.act(.ToggleKey { cell: 21 }, 0)
+    assert a.target == Target.Keys { cells: [20] }
+}
+
+test "outside change shows" {
+    let a = ready()
+    let s = machine()
+    s.keyboard = board("static", "#00ff00")
+    s.profile = .Some("performance")
+    let (changed, _) = a.receive(Event.Read { state: s.clone() })
+    assert changed
+    assert color_of(a) == "#00ff00"
+    assert a.power() == "performance"
+    assert !a.receive(Event.Read { state: move s }).0
+}
+
+test "hardware ignored during a drag" {
+    let a = ready()
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    let mine = color_of(a)
+    let _ = a.receive(Event.Read { state: machine() })
+    assert color_of(a) == mine
+    let _ = a.act(.Release, 0)
+    let _ = a.receive(written(.Keyboard, 1))
+    let _ = a.receive(Event.Read { state: machine() })
+    assert color_of(a) == mine
+    let _ = a.receive(done(.None))
+    let _ = a.receive(Event.Read { state: machine() })
+    assert color_of(a) == "#c800ff"
+}
+
+test "failed save restores" {
+    let a = ready()
+    let _ = a.act(.Hex { text: "#00ff80" }, 0)
+    let _ = a.receive(written(.Keyboard, 1))
+    let (changed, _) = a.receive(done(.Some("permission denied")))
+    assert changed
+    assert a.message == .Some("permission denied")
+    assert color_of(a) == "#c800ff"
+}
+
+test "power mode" {
+    let a = ready()
+    assert runs(a.act(.Power { name: "performance" }, 0)) == ["power performance"]
+    assert a.power() == "performance"
+    let _ = a.receive(done(.Some("no")))
+    assert a.power() == "balanced"
+}
+
+test "speed and direction are saved with the effect" {
+    let a = ready()
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    let _ = a.receive(written(.Keyboard, 1))
+    let _ = a.receive(done(.None))
+    let _ = a.act(.SetSlider { slider: .Speed, at: 1.0 }, 0)
+    assert runs(a.act(.Release, 0)) == ["rgb effect rainbow --speed 9 --direction right --brightness 200 --timeout 0"]
+    let _ = a.receive(done(.None))
+    assert runs(a.act(.Direction { name: "up" }, 0)) == ["rgb effect rainbow --speed 9 --direction up --brightness 200 --timeout 0"]
+}
+
+test "quit during a drag" {
+    let a = ready()
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    let out = a.act(.Quit, 0)
+    assert count(out, "quit") == 0
+    let (_, run) = a.receive(written(.Keyboard, 1))
+    assert count(run, "run") == 1 && count(run, "quit") == 0
+    let (_, end) = a.receive(done(.None))
+    assert count(end, "quit") == 1
+    let idle = ready()
+    assert count(idle.act(.Quit, 0), "quit") == 1
+}
+
+test "animation running" {
+    let s = machine()
+    s.animation = true
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    let first = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    assert count(first, "run") == 1 && count(first, "kb") == 0
+    assert a.act(.SetSlider { slider: .Hue, at: 0.6 }, 0).is_empty()
+    let (_, after) = a.receive(done(.None))
+    assert count(after, "kb") == 1
+    assert count(a.act(.SetSlider { slider: .Hue, at: 0.7 }, 0), "kb") == 1
+}
+
+test "the driver goes away and comes back" {
+    let a = ready()
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    let gone = machine()
+    gone.keyboard = .None
+    gone.lightbar = .None
+    let (changed, _) = a.receive(Event.Read { state: move gone })
+    assert changed && a.kb.is_none()
+    assert a.act(.SetSlider { slider: .Hue, at: 0.2 }, 0).is_empty()
+    let _ = a.receive(Event.Read { state: machine() })
+    assert color_of(a) == "#c800ff"
+}
+
+test "a lost lightbar zone can't be selected any more" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 2 } }, 0)
+    let s = machine()
+    if s.lightbar is .Some(bar) {
+        let older = bar.clone()
+        older.zones = []
+        s.lightbar = .Some(move older)
+    }
+    let _ = a.receive(Event.Read { state: move s })
+    assert a.target == Target.Lightbar
+}
+
+test "typing a hex colour" {
+    let a = ready()
+    let _ = a.act(.StartHex, 0)
+    for c in std.bytes.of_str("00zz") { let _ = a.act(.Type { code: c.to_u32() }, 0) }
+    let _ = a.act(.Submit, 0)
+    assert color_of(a) == "#c800ff"
+    assert a.message.is_some()
+    let _ = a.act(.StartHex, 0)
+    for c in std.bytes.of_str("00ff80x") { let _ = a.act(.Type { code: c.to_u32() }, 0) }
+    let _ = a.act(.Backspace, 0)
+    let _ = a.act(.Submit, 0)
+    assert color_of(a) == "#00ff80"
+    assert a.typing.is_none()
+}
+
+test "bad keymap" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = paths_in(tmp.path())
+        assert load_keymap(p).cells.is_empty()
+        for text in ["", "{", "[]", "{\"keys\": 4}", "{\"keys\": {\"A\": 500}}", "{\"keys\": {\"A\": \"x\"}}", "{\"keys\": {\"A\": -1}}"] {
+            put(tmp.path(), "share/keymaps/ph16-71.json", text)?
+            assert load_keymap(p).cells.is_empty()
+        }
+        put(tmp.path(), "share/keymaps/ph16-71.json", "{\"num_cells\": 128, \"keys\": {\"A\": 20, \"W\": 21}}")?
+        assert load_keymap(p).cells == [("A", 20), ("W", 21)]
+        // The user's own file comes first.
+        put(tmp.path(), "config/keymap.json", "{\"keys\": {\"Q\": 15}}")?
+        assert load_keymap(p).cells == [("Q", 15)]
+    }
+}
+
+test "leaving the Keyboard screen lets go of the keys" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 1 } }, 0)
+    let _ = a.act(.Go { screen: .Keyboard }, 0)
+    // Only the keyboard can be changed there.
+    assert a.target == Target.Keyboard
+    let _ = a.act(.ToggleKey { cell: 21 }, 0)
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    assert a.target == Target.Keyboard
+}
+
+test "changing the screen during a drag saves it and ends it" {
+    let a = ready()
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+    let _ = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    let _ = a.act(.Go { screen: .Keyboard }, 0)
+    assert a.drag.is_none()
+    let (_, after) = a.receive(written(.Lightbar, 1))
+    assert runs(after).len() == 1
+}
+
+test "picking a device ends changing both" {
+    let a = ready()
+    let _ = a.act(.ToggleBoth, 0)
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+    assert !a.both
+}

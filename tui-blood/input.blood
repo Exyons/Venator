@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Turning key presses and the mouse into actions.
+namespace venator_tui
+
+/// Where the canvas with this tag is, if it is on screen.
+priv fn canvas_of(rt: tui.Runtime<Action>, tag: u32) -> Option<ui.tokens.Area> {
+    for slot in rt.view.decl.canvases { if slot.tag == tag { return rt.node_rect_at(slot.node) } }
+    .None
+}
+
+/// The tag and node position under the mouse.
+priv fn canvas_under(rt: tui.Runtime<Action>, col: u32, row: u32) -> Option<(u32, u16, u16)> {
+    if col > 65_535 || row > 65_535 { return .None }
+    let .Some(hit) = rt.hit_node_at(col.to_u16(), row.to_u16()) else { return .None }
+    for slot in rt.view.decl.canvases { if slot.node == hit.node { return .Some((slot.tag, hit.local_x, hit.local_y)) } }
+    .None
+}
+
+/// How far along a slider the mouse is, also when it is beside it.
+priv fn along(area: ui.tokens.Area, col: u32) -> f32 {
+    if area.w < 2 || col <= area.x.to_u32() { return 0.0 }
+    clamp01((col - area.x.to_u32()).to_f32() / (area.w - 1).to_f32())
+}
+
+priv fn key_under(a: App, rt: tui.Runtime<Action>, x: u16, y: u16) -> Option<u64> {
+    let .Some(area) = canvas_of(rt, TAG_KEYS) else { return .None }
+    cell_at(a.keymap, x, y, scale_of(area.w), key_height(a))
+}
+
+priv fn mouse_action(kind: u8, col: u32, row: u32, a: App, rt: tui.Runtime<Action>) -> Option<Action> {
+    if kind == terminal.MOUSE_RELEASE {
+        if a.drag.is_some() || a.key_drag.is_some() { return .Some(.Release) }
+        return .None
+    }
+    if kind == terminal.MOUSE_DRAG {
+        if a.drag is .Some(s) {
+            let .Some(area) = canvas_of(rt, tag_of(s)) else { return .None }
+            return .Some(.SetSlider { slider: s, at: along(area, col) })
+        }
+        if a.key_drag is .Some(add) {
+            let .Some(under) = canvas_under(rt, col, row) else { return .None }
+            if under.0 != TAG_KEYS { return .None }
+            let .Some(cell) = key_under(a, rt, under.1, under.2) else { return .None }
+            if a.key_selected(cell) == add { return .None }
+            return .Some(.DragKey { cell })
+        }
+        return .None
+    }
+    if kind != terminal.MOUSE_PRESS { return .None }
+    let .Some(under) = canvas_under(rt, col, row) else { return .None }
+    if under.0 == TAG_KEYS {
+        let .Some(cell) = key_under(a, rt, under.1, under.2) else { return .None }
+        return .Some(.ToggleKey { cell })
+    }
+    let .Some(s) = slider_of(under.0) else { return .None }
+    let .Some(area) = canvas_of(rt, under.0) else { return .None }
+    .Some(.SetSlider { slider: s, at: along(area, col) })
+}
+
+/// The scrolling part: its area, and the height of what is in it.
+priv fn body_of(rt: tui.Runtime<Action>) -> Option<(ui.tokens.Area, u64)> {
+    for i in 0..rt.view.decl.len() {
+        if rt.view.decl.kind[i] is .Scroll { return .Some((rt.laid.inner[i], rt.laid.content_h[i])) }
+    }
+    .None
+}
+
+/// Scrolls by at most what is left.
+priv fn scroll_by(by: i64, a: App, rt: tui.Runtime<Action>) -> Option<Action> {
+    let .Some(body) = body_of(rt) else { return .None }
+    let most = body.1.to_i64() - body.0.h.to_i64()
+    if most < 0 { most = 0 }
+    let to = std.num.max(0, std.num.min(most, a.scroll.to_i64() + by))
+    let real = to - a.scroll.to_i64()
+    if real == 0 { return .None }
+    .Some(.Scroll { by: real.to_i32() })
+}
+
+/// Moves the focus and, if needed, scrolls to it.
+priv fn move_focus(back: bool, a: App, mut rt: tui.Runtime<Action>) -> Option<Action> {
+    let mods: u8 = if back { terminal.MOD_SHIFT } else { 0 }
+    let _ = rt.route_event(terminal.Event.Key { code: terminal.KEY_TAB, mods, kind: terminal.KEY_PRESS })
+    let .Some(node) = rt.find_node(rt.focus.current) else { return .None }
+    let .Some(body) = body_of(rt) else { return .None }
+    let inside = false
+    let at = node
+    while at != tui.engine.NO_NODE {
+        if rt.view.decl.kind[at.to_u64()] is .Scroll {
+            inside = true
+            break
+        }
+        at = rt.view.decl.parent[at.to_u64()]
+    }
+    if !inside { return .None }
+    let y = rt.laid.pos_y[node.to_u64()]  - a.scroll.to_i64()
+    let top = body.0.y.to_i64()
+    let end = top + body.0.h.to_i64() - 1
+    if y < top { return scroll_by(y - top, a, rt) }
+    if y > end { return scroll_by(y - end, a, rt) }
+    .None
+}
+
+priv fn focused_slider(rt: tui.Runtime<Action>) -> Option<Slider> {
+    for slot in rt.view.decl.canvases { if slot.id == rt.focus.current { return slider_of(slot.tag) } }
+    .None
+}
+
+/// Starts on the hue slider, where a stray Enter does nothing.
+pub fn start_focus(mut rt: tui.Runtime<Action>) {
+    for slot in rt.view.decl.canvases {
+        if slot.tag == TAG_HUE {
+            let id = slot.id
+            let _ = rt.focus.set(rt.view.decl, id)
+            rt.mark_dirty()
+            return
+        }
+    }
+}
+
+/// Focuses the active power mode, or the first one.
+priv fn focus_power(a: App, mut rt: tui.Runtime<Action>) {
+    let now = a.power()
+    let node: Option<u64> = .None
+    for i in 0..rt.view.decl.len() {
+        let m = rt.view.decl.msg_idx[i]
+        if m < 0 { continue }
+        if rt.msg_at(m.to_u32()) is .Some(.Power { name }) { if node.is_none() || name == now { node = .Some(i) } }
+    }
+    if node is .Some(i) {
+        let id = rt.view.decl.id[i]
+        let _ = rt.focus.set(rt.view.decl, id)
+        rt.mark_dirty()
+    }
+}
+
+priv fn typing_action(code: u32, mods: u8) -> Option<Action> {
+    if code == terminal.KEY_ENTER { return .Some(.Submit) }
+    if code == terminal.KEY_ESCAPE { return .Some(.Cancel) }
+    if code == terminal.KEY_BACKSPACE { return .Some(.Backspace) }
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0 { return .None }
+    // Keys such as the arrows have codes outside Unicode or in its private area.
+    if code < 32 || code == 127 || code >= 0xE000 { return .None }
+    .Some(.Type { code })
+}
+
+priv fn key_action(code: u32, mods: u8, a: App, mut rt: tui.Runtime<Action>) -> Option<Action> {
+    if (mods & terminal.MOD_CTRL) != 0 { return if code == 'c' { .Some(.Quit) } else { .None } }
+    if code == terminal.KEY_DOWN { return move_focus(false, a, mut rt) }
+    if code == terminal.KEY_UP { return move_focus(true, a, mut rt) }
+    if code == terminal.KEY_TAB { return move_focus((mods & terminal.MOD_SHIFT) != 0, a, mut rt) }
+    if code == terminal.KEY_PAGE_DOWN { return scroll_by(10, a, rt) }
+    if code == terminal.KEY_PAGE_UP { return scroll_by(-10, a, rt) }
+    if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
+        let by: i32 = if code == terminal.KEY_LEFT { -1 } else { 1 }
+        if focused_slider(rt) is .Some(s) { return .Some(.Adjust { slider: s, by }) }
+        return move_focus(by < 0, a, mut rt)
+    }
+    if code == terminal.KEY_ESCAPE { return .Some(.Quit) }
+    let lights = a.screen == .Lights
+    let colours = lights || a.screen == .Keyboard
+    match code {
+        '1' => .Some(.Go { screen: .Lights }),
+        '2' => .Some(.Go { screen: .Keyboard }),
+        '3' => .Some(.Go { screen: .Scenes }),
+        '4' => .Some(.Go { screen: .Power }),
+        '5' => .Some(.Go { screen: .Battery }),
+        '6' => .Some(.Go { screen: .System }),
+        'q' => .Some(.Quit),
+        't' => .Some(.CycleTheme),
+        '?' => .Some(.Help),
+        '#' => if colours && (a.kb.is_some() || a.bar.is_some()) { .Some(.StartHex) } else { .None },
+        'k' => if a.screen == .Keyboard && a.kb.is_some() && !a.keymap.cells.is_empty() { .Some(.StartKeys) } else { .None },
+        'b' => if lights && a.kb.is_some() && a.bar.is_some() { .Some(.ToggleBoth) } else { .None },
+        'p' => {
+            focus_power(a, mut rt)
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// What an input means here. Moving the focus happens directly in `rt`.
+pub fn action_for(ev: terminal.Event, a: App, mut rt: tui.Runtime<Action>) -> Option<Action> {
+    if ev is .Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return .None }
+        if (mods & terminal.MOD_CTRL) != 0 && code == 'c' { return .Some(.Quit) }
+        if a.help { return .Some(.Help) }
+        if a.typing.is_some() { return typing_action(code, mods) }
+        if code == terminal.KEY_ENTER || code == 32 {
+            let .Some(ix) = rt.route_event(ev) else { return .None }
+            return rt.msg_at(ix)
+        }
+        return key_action(code, mods, a, mut rt)
+    }
+    if ev is .Mouse { kind, col, row, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { return scroll_by(-3, a, rt) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { return scroll_by(3, a, rt) }
+        if a.help { return if kind == terminal.MOUSE_PRESS { .Some(.Help) } else { .None } }
+        // A drag in progress goes on to its slider, wherever the mouse is.
+        let dragging = a.drag.is_some() || a.key_drag.is_some()
+        if !dragging { if rt.route_event(ev) is .Some(ix) { return rt.msg_at(ix) } }
+        return mouse_action(kind, col, row, a, rt)
+    }
+    let _ = rt.route_event(ev)
+    .None
+}

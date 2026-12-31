@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Lights and Keyboard screens: what to change, its colour, brightness and
+// effect.
+namespace venator_tui
+
+/// Wider than this, the sliders get hard to use.
+const WIDEST: u16 = 116
+
+priv fn swatch(mut v: tui.View<Action>, p: Palette, c: Rgb) {
+    v.text("██", foreground: c.packed(), background: p.bg)
+}
+
+priv fn zone_name(i: u64, count: u64) -> str {
+    if count != 3 { return "zone ${i + 1}" }
+    match i {
+        0 => "left",
+        1 => "middle",
+        _ => "right",
+    }
+}
+
+priv fn key_count(cells: Vec<u64>) -> str { if cells.len() == 1 { "1 key" } else { "${cells.len()} keys" } }
+
+/// The current target in words.
+priv fn target_text(a: App) -> str {
+    if a.both { return "of both" }
+    match a.target {
+        .Keyboard => "of the keyboard",
+        .Lightbar => "of the whole lightbar",
+        .Zone { index } => {
+            let count: u64 = 0
+            if a.bar is .Some(bar) { count = bar.zones.len() }
+            "of the ${zone_name(index, count)}${if count == 3 { " zone" } else { "" }}"
+        },
+        .Keys { cells } => if cells.is_empty() { "click a key" } else { "of ${key_count(cells)}" },
+    }
+}
+
+/// A block in the colour of a light. Clicking anywhere on it selects it, and
+/// the selected ones have a marker.
+priv fn block(mut v: tui.View<Action>, p: Palette, key: str, name: str, c: Option<Rgb>, on: bool, target: Target) {
+    let focused = v.is_focused(v.child_id(key))
+    let face = c ?? Rgb { r: 42, g: 44, b: 49 }
+    let text = if contrast(face, BLACK) > 6.0 { BLACK } else { Rgb { r: 255, g: 255, b: 255 } }
+    v.button(key, if on { "▶ $name" } else { "  $name" }, Action.PickTarget { target: target.clone() }, width: .Fill
+        foreground: text.packed(), background: face.packed(), bold: on, underline: focused)
+}
+
+priv fn targets(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
+    let on_kb = a.both || a.target is .Keyboard
+    let on_bar = a.both || a.on_bar()
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "CHANGE")
+        if a.kb.is_some() { chip(mut v, p, Chip { key: "to-kb", label: "Keyboard", on: on_kb && !a.both, action: .PickTarget { target: .Keyboard } }) }
+        if a.bar.is_some() { chip(mut v, p, Chip { key: "to-bar", label: "Lightbar", on: on_bar && !a.both, action: .PickTarget { target: .Lightbar } }) }
+        if a.kb.is_some() && a.bar.is_some() { chip(mut v, p, Chip { key: "both", label: "Both", on: a.both, action: .ToggleBoth }) }
+    }
+    if roomy { v.spacer(.fixed(1), .fixed(1)) }
+    if a.kb is .Some(kb) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            label(mut v, p, "")
+            let c: Option<Rgb> = if uses_colour(kb.mode) { .Some(kb.color) } else { .None }
+            block(mut v, p, "kb-block", "keyboard: ${mode_label(kb.mode)}", c, on_kb, .Keyboard)
+        }
+        if roomy { v.spacer(.fixed(1), .fixed(1)) }
+    }
+    if a.bar is .Some(bar) {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+            v.text("", background: p.bg, width: .fixed(LABEL_WIDTH - 1))
+            let count = bar.zones.len()
+            let shown = bar.mode == "zones" || bar_uses_colour(bar.mode)
+            if count == 0 { block(mut v, p, "bar-block", "lightbar: ${bar.mode}", if shown { .Some(bar.color) } else { .None }, on_bar, .Lightbar) }
+            for i in 0..count {
+                let target = Target.Zone { index: i }
+                let on = a.both || a.target is .Lightbar || a.target == target
+                block(mut v, p, "zone-$i", zone_name(i, count), if shown { .Some(zone_colour(bar, i)) } else { .None }, on, target)
+            }
+        }
+    }
+}
+
+priv fn colour_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    if a.typing is .Some(t) {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+            v.text(if t.field == .Hex { "new colour" } else { "key names" }, foreground: p.accent, background: p.bg, bold: true)
+            v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+            v.text(if t.field == .Hex { "such as c800ff" } else { "such as W,A,S,D" }, foreground: p.muted, background: p.bg)
+        }
+        return
+    }
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "COLOUR")
+        swatch(mut v, p, a.colour())
+        chip(mut v, p, Chip { key: "hex", label: a.colour().hex(), on: false, action: .StartHex })
+        v.text("${target_text(a)}  ", foreground: p.accent, background: p.bg, bold: true)
+        for i in 0..a.prefs.recent.len() {
+            let c = a.prefs.recent[i]
+            let key = "recent-$i"
+            let focused = v.is_focused(v.child_id(key))
+            v.button(key, if focused { "▣ " } else { "■ " }, Action.Hex { text: c.hex() }, padding: tui.Insets.zero()
+                foreground: c.packed(), background: p.bg)
+        }
+    }
+}
+
+/// The driver calls painted keys `perkey`.
+pub fn mode_label(mode: str) -> str { if mode == "perkey" { "painted" } else { mode.clone() } }
+
+priv fn effects(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
+    let now = a.mode()
+    let names: Vec<str> = []
+    if a.on_bar() {
+        if a.bar is .Some(bar) { for m in bar.modes { names.push(m.1.clone()) } }
+    } else if a.kb is .Some(kb) {
+        names = kb.modes.clone()
+    }
+    let chips: Vec<Chip> = []
+    for n in names { chips.push(Chip { key: "fx-$n", label: mode_label(n), on: n == now, action: .Effect { name: n.clone() } }) }
+    chip_group(mut v, p, "EFFECT", chips, width)
+    if a.has_speed() { slider_row(mut v, p, a, "speed", .Speed) }
+    if a.has_direction() {
+        let current = ""
+        if a.kb is .Some(kb) { current = kb.direction ?? "" }
+        let ways: Vec<Chip> = []
+        for d in ["right", "left", "up", "down", "clockwise", "anticlockwise"] {
+            ways.push(Chip { key: "way-$d", label: d.clone(), on: d == current, action: .Direction { name: d.clone() } })
+        }
+        chip_group(mut v, p, "direction", ways, width)
+    }
+}
+
+priv fn controls(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    colour_row(a, mut v, p)
+    if roomy { v.spacer(.fixed(1), .fixed(1)) }
+    slider_row(mut v, p, a, "hue", .Hue)
+    slider_row(mut v, p, a, "saturation", .Saturation)
+    slider_row(mut v, p, a, "brightness", .Brightness)
+    if roomy { v.spacer(.fixed(1), .fixed(1)) }
+    effects(a, mut v, p, width)
+}
+
+priv fn no_driver(mut v: tui.View<Action>, p: Palette) {
+    v.text("The Venator driver isn't loaded.", foreground: p.fg, background: p.bg, bold: true)
+    v.text("Load it with: sudo modprobe venator", foreground: p.fg, background: p.bg)
+    v.text("If that fails, install it again with: sudo ./install.sh", foreground: p.muted, background: p.bg)
+}
+
+priv fn content_width(a: App) -> u16 { std.num.min(WIDEST, a.cols - 2) }
+
+pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
+    if a.kb.is_none() && a.bar.is_none() {
+        no_driver(mut v, p)
+        return
+    }
+    let width = content_width(a)
+    let roomy = a.rows >= 26
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        targets(a, mut v, p, roomy)
+        v.spacer(.fixed(1), .fixed(1))
+        controls(a, mut v, p, width, roomy)
+    }
+}
+
+pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
+    if a.kb.is_none() {
+        no_driver(mut v, p)
+        return
+    }
+    let width = content_width(a)
+    let roomy = a.rows >= 30
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        if a.keymap.cells.is_empty() {
+            v.text("There is no key map, so keys can't be chosen. Make one with: venator map", foreground: p.muted, background: p.bg, width: .Fill)
+        } else {
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                label(mut v, p, "CHANGE")
+                chip(mut v, p, Chip { key: "all-keys", label: "whole keyboard", on: a.target is .Keyboard, action: .PickTarget { target: .Keyboard } })
+                let some = ""
+                if a.target is .Keys { cells } { if !cells.is_empty() { some = key_count(cells) } }
+                chip(mut v, p, Chip { key: "to-keys", label: if some.is_empty() { "key names…" } else { some.clone() }, on: !some.is_empty(), action: .StartKeys })
+                if a.kb_before.is_some() { chip(mut v, p, Chip { key: "undo", label: "undo", on: false, action: .ResetKeys }) }
+            }
+            if roomy { v.spacer(.fixed(1), .fixed(1)) }
+            v.canvas("keys", tag: TAG_KEYS, width: .fixed(layout_width(key_scale(width))), height: .fixed((layout_rows(a.keymap) * key_height(a)).to_u16()), background: p.bg)
+        }
+        if roomy { v.spacer(.fixed(1), .fixed(1)) }
+        controls(a, mut v, p, width, roomy)
+    }
+}

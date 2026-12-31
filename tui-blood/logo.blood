@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Venator logo: two fangs and the name, two pixels to a character.
+namespace venator_tui
+
+const LOGO_WIDTH: u16 = 59
+const LOGO_HEIGHT: u16 = 3
+
+const LOGO: [str; 6] = [
+    "#.......#..##..##.######.##..##..####..######..####..#####.",
+    "##.....##..##..##.##.....###.##.##..##...##...##..##.##..##",
+    "###...###..##..##.#####..######.##..##...##...##..##.##..##",
+    ".###.###...##..##.##.....##.###.######...##...##..##.#####.",
+    "..##.##.....####..##.....##..##.##..##...##...##..##.##.##.",
+    "...#.#.......##...######.##..##.##..##...##....####..##..##",
+]
+
+/// Light at the top, the accent at the bottom, like a lit edge.
+priv fn logo_colour(accent: Rgb, y: u64) -> Rgb { mix(Rgb { r: 255, g: 255, b: 255 }, accent, 96 + y.to_u32() * 32) }
+
+priv fn lit(x: u64, y: u64) -> bool {
+    let line = LOGO[y]
+    line[x..x + 1] == "#"
+}
+
+pub fn paint_logo(accent: Option<Rgb>, area: ui.tokens.Area, mut g: terminal.Grid) {
+    let bg = if accent.is_some() { ink(BACKGROUND) } else { terminal.Color.Default }
+    for row in 0..std.num.min(area.h, LOGO_HEIGHT).to_u64() {
+        for x in 0..std.num.min(area.w, LOGO_WIDTH).to_u64() {
+            let (up, down) = (lit(x, row * 2), lit(x, row * 2 + 1))
+            if !up && !down { continue }
+            let (top, bottom) = (terminal.Color.Ansi { idx: 9 }, terminal.Color.Ansi { idx: 9 })
+            if accent is .Some(c) {
+                top = ink(logo_colour(c, row * 2))
+                bottom = ink(logo_colour(c, row * 2 + 1))
+            }
+            let style = if up && down { plain(top, bottom, 0) } else if up { plain(top, bg, 0) } else { plain(bottom, bg, 0) }
+            let _ = terminal.put_str(mut g, area.x.to_u64() + x, area.y.to_u64() + row, if up { "▀" } else { "▄" }, style)
+        }
+    }
+}

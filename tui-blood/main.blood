@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        // `venator tui` uses this to see whether the program runs here.
+        if std.os.args().contains("--version") {
+            return match try std.sys.Stdio.write_out("venator-tui 1.1\n") {
+                .Ok(_) => 0,
+                .Err(_) => 1,
+            }
+        }
+        run(system_paths())
+    }
+}

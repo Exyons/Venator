@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Running the `venator` command, which saves settings for the next login.
+namespace venator_tui
+
+@derive(Copy, Eq)
+pub enum SaveTag { None, Keyboard, Lightbar }
+
+pub struct Job {
+    pub args: Vec<str>
+    /// The live write that must reach the hardware first; 0 for none.
+    pub after_seq: u64
+    pub tag: SaveTag
+}
+
+/// What still has to run. It decides the order; it runs nothing itself.
+pub struct Queue {
+    priv waiting: Vec<Job>
+    priv running: Option<SaveTag>
+}
+
+pub fn Queue.new() -> Queue { Queue { waiting: [], running: .None } }
+
+/// Adds a job. A newer keyboard or lightbar save replaces one still waiting.
+pub fn Queue.add(mut q: Queue, move job: Job) {
+    let tag = job.tag
+    if tag != .None { q.waiting.retain { old => old.tag != tag } }
+    q.waiting.push(move job)
+}
+
+/// The next job, or `.None` while one is running or must still wait.
+pub fn Queue.next(mut q: Queue, kb_written: u64, bar_written: u64) -> Option<Job> {
+    if q.running.is_some() || q.waiting.is_empty() { return .None }
+    let ready = match q.waiting[0].tag {
+        .Keyboard => kb_written >= q.waiting[0].after_seq,
+        .Lightbar => bar_written >= q.waiting[0].after_seq,
+        .None => true,
+    }
+    if !ready { return .None }
+    q.running = .Some(q.waiting[0].tag)
+    let job: Option<Job> = try q.waiting.remove(0)
+    job
+}
+
+/// Marks the running job as finished and returns what it was saving.
+pub fn Queue.finished(mut q: Queue) -> SaveTag {
+    let tag = q.running ?? SaveTag.None
+    q.running = .None
+    tag
+}
+
+pub fn Queue.is_empty(q: Queue) -> bool { q.running.is_none() && q.waiting.is_empty() }
+
+/// Whether a save of this kind is running or waiting.
+pub fn Queue.has(q: Queue, tag: SaveTag) -> bool {
+    if q.running is .Some(now) { if now == tag { return true } }
+    for job in q.waiting { if job.tag == tag { return true } }
+    false
+}
+
+pub struct Done {
+    pub args: Vec<str>
+    pub error: Option<str>
+}
+
+const JOB_LIMIT_NS: u64 = 20_000_000_000
+
+priv fn failure_text(out: std.sys.Output) -> Option<str> {
+    if out.timed_out { return .Some("no answer after 20 seconds") }
+    let code: i64 = match out.status {
+        .Code(c) => c.to_i64(),
+        _ => -1,
+    }
+    if code == 0 { return .None }
+    let said = out.stderr.trim()
+    if said.is_empty() { said = out.stdout.trim() }
+    if !said.is_empty() { return .Some(move said) }
+    .Some(if code < 0 { "stopped unexpectedly" } else { "exit $code" })
+}
+
+pub fn run_job(cli: str, args: Vec<str>) -> Done needs { std.sys.Process } {
+    let cmd = std.sys.command(cli)
+    cmd.args = args.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = JOB_LIMIT_NS
+    let error: Option<str> = match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => failure_text(out),
+        .Err(_) => .Some("can't run $cli"),
+    }
+    Done { args: args.clone(), error: move error }
+}
+
+priv fn put_arg(mut args: Vec<str>, flag: str, value: str) {
+    args.push(flag.clone())
+    args.push(value.clone())
+}
+
+/// The command that saves a keyboard setting.
+pub fn keyboard_args(v: KbLive, speed: Option<u8>, direction: Option<str>, timeout: u8) -> Vec<str> {
+    let args: Vec<str> = ["rgb"]
+    let level: u8 = 0
+    match v {
+        .Solid { color, brightness } => {
+            args.push("static")
+            args.push(color.hex())
+            level = brightness
+        },
+        .Effect { mode, color, brightness } => {
+            if mode == "off" {
+                args.push("off")
+                return args
+            }
+            put_arg(mut args, "effect", mode)
+            if uses_colour(mode) { put_arg(mut args, "--color", color.hex()) }
+            if speed is .Some(n) { put_arg(mut args, "--speed", "$n") }
+            if mode == "rainbow" && direction is .Some(d) { put_arg(mut args, "--direction", d) }
+            level = brightness
+        },
+        .Keys { frame, brightness } => {
+            let digits = str.with_capacity(CELLS * 6)
+            for c in frame {
+                push_hex_byte(mut digits, c.r)
+                push_hex_byte(mut digits, c.g)
+                push_hex_byte(mut digits, c.b)
+            }
+            put_arg(mut args, "perkey", digits)
+            level = brightness
+        },
+    }
+    put_arg(mut args, "--brightness", "$level")
+    put_arg(mut args, "--timeout", "$timeout")
+    args
+}
+
+/// The command that saves a lightbar setting.
+pub fn lightbar_args(v: BarLive) -> Vec<str> {
+    let args: Vec<str> = ["lightbar"]
+    if v.mode == "off" {
+        args.push("off")
+        return args
+    }
+    if v.zones is .Some(zones) {
+        args.push("zones")
+        for c in zones { args.push(c.digits()) }
+        put_arg(mut args, "--brightness", "${v.brightness}")
+        return args
+    }
+    args.push("set")
+    put_arg(mut args, "--mode", v.mode)
+    put_arg(mut args, "--color", v.color.digits())
+    put_arg(mut args, "--brightness", "${v.brightness}")
+    put_arg(mut args, "--speed", "${v.speed}")
+    args
+}

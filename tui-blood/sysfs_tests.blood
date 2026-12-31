@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+test "reads everything" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = read_state(fake_sys(tmp.path())?)
+        let .Some(kb) = s.keyboard else { fail std.NotFound {} }
+        assert kb.mode == "static"
+        assert kb.color.hex() == "#c800ff"
+        assert kb.brightness == 200
+        assert kb.speed == .Some(5)
+        assert kb.direction == .Some("right")
+        assert kb.modes.len() == 14
+        assert kb.frame.len() == 128
+        assert kb.frame[0].hex() == "#c800ff"
+        let .Some(bar) = s.lightbar else { fail std.NotFound {} }
+        assert bar.mode == "zones"
+        assert bar.zones.len() == 3
+        assert bar.zones[1].hex() == "#00ff00"
+        assert bar.modes.len() == 10
+        assert bar.modes[9] == (254, "zones")
+        assert s.profile == .Some("balanced")
+        assert s.profiles.len() == 5
+        assert s.on_ac == .Some(true)
+        assert s.fans == [1782, 1763]
+        assert temp_of(s, "cpu") == .Some(48)
+        assert temp_of(s, "gpu") == .Some(44)
+        assert temp_of(s, "chassis") == .None
+        assert temp_of(s, "cpu_pkg") == .Some(51)
+        assert temp_of(s, "nvme") == .Some(41)
+        assert s.battery.percent == .Some(80)
+        assert s.battery.status == "Not charging"
+        assert s.battery.limit == .Some(true)
+        assert s.battery.calibrating == .Some(false)
+        assert s.battery.usb_off == .Some(20)
+        assert s.overdrive == .Some(false)
+    }
+}
+
+test "older driver" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        for f in ["keyboard0/speed", "keyboard0/direction", "lightbar0/zone_count", "lightbar0/zone_colors"] {
+            std.sys.Fs.remove(std.path.join(p.sys, "class/venator/$f"))?
+        }
+        let s = read_state(p)
+        let .Some(kb) = s.keyboard else { fail std.NotFound {} }
+        assert kb.speed == .None
+        assert kb.direction == .None
+        let .Some(bar) = s.lightbar else { fail std.NotFound {} }
+        assert bar.zones.is_empty()
+    }
+}
+
+test "no driver, then it comes back" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        let live = std.path.join(p.sys, "class/venator")
+        let away = std.path.join(p.sys, "class/away")
+        std.sys.Fs.rename(live, away)?
+        let gone = read_state(p)
+        assert gone.keyboard.is_none()
+        assert gone.lightbar.is_none()
+        assert gone.profile == .Some("balanced")
+        assert temp_of(gone, "cpu") == .Some(48)
+        std.sys.Fs.rename(away, live)?
+        assert read_state(p).keyboard.is_some()
+    }
+}
+
+test "odd values" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let p = fake_sys(root)?
+        put(root, "sys/class/venator/keyboard0/brightness", "999\n")?
+        put(root, "sys/class/venator/keyboard0/speed", "fast\n")?
+        put(root, "sys/class/venator/keyboard0/color", "\n")?
+        let short: Vec<u8> = Vec.filled(10, 255)
+        std.sys.Fs.write(std.path.join(p.sys, "class/venator/keyboard0/frame"), short)?
+        let bad: Vec<u8> = [255, 254, 10]
+        std.sys.Fs.write(std.path.join(p.sys, "class/venator/lightbar0/mode"), bad)?
+        put(root, "sys/class/venator/lightbar0/zone_colors", "ff0000 nope\n")?
+        put(root, "sys/class/venator/lightbar0/modes", "zz off\n0x1ff big\n\n0x01 breathing\n")?
+        put(root, "sys/class/power_supply/BAT1/capacity", "")?
+        put(root, "sys/class/hwmon/hwmon4/fan1_input", "-3\n")?
+        put(root, "sys/class/hwmon/hwmon4/temp1_input", "99999999999999999999\n")?
+        let s = read_state(p)
+        let .Some(kb) = s.keyboard else { fail std.NotFound {} }
+        assert kb.brightness == 0
+        assert kb.speed == .None
+        assert kb.color.hex() == "#000000"
+        assert kb.frame.len() == 128
+        assert kb.frame[2].hex() == "#ffffff"
+        assert kb.frame[3].hex() == "#ff0000"
+        assert kb.frame[4].hex() == "#000000"
+        let .Some(bar) = s.lightbar else { fail std.NotFound {} }
+        assert bar.mode == ""
+        assert bar.zones.is_empty()
+        assert bar.modes == [(1, "breathing")]
+        assert s.battery.percent == .None
+        assert s.fans == [1763]
+        assert temp_of(s, "cpu") == .None
+    }
+}
+
+test "poke writes into the existing file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.join("attr")?
+        std.sys.write_text(f, "something longer\n")?
+        let before = std.sys.Fs.stat(f)?.inode
+        poke(f, std.bytes.of_str("7"))?
+        assert std.sys.Fs.stat(f)?.inode == before
+        assert std.sys.Fs.read_text(f)?.starts_with("7")
+        let missing = tmp.join("missing")?
+        assert (try poke(missing, std.bytes.of_str("7"))).is_err()
+        assert !std.sys.Fs.exists(missing)?
+    }
+}
+
+test "an unchanged reading compares equal" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        assert read_state(p) == read_state(p)
+        let first = read_state(p)
+        put(tmp.path(), "sys/firmware/acpi/platform_profile", "quiet\n")?
+        assert first != read_state(p)
+    }
+}
+
+test "colour text" {
+    assert parse_rgb("#c800ff") == .Some(Rgb { r: 200, g: 0, b: 255 })
+    assert parse_rgb("C800FF") == .Some(Rgb { r: 200, g: 0, b: 255 })
+    for bad in ["", "#", "#12345", "#1234567", "gg0000", "#c800f\u{e9}"] {
+        assert parse_rgb(bad) == .None
+    }
+}
+
+test "a running animation is noticed, a keepalive is not" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let p = fake_sys(root)?
+        assert !read_state(p).animation
+        put(root, "cache/background.pid", "4242")?
+        assert !read_state(p).animation
+        put(root, "proc/4242/cmdline", "python3\0/usr/local/bin/venator\0_run-loop\0--keepalive\0--timeout\030\0")?
+        assert !read_state(p).animation
+        put(root, "proc/4242/cmdline", "python3\0/usr/local/bin/venator\0_run-loop\0--anim\0fire\0")?
+        assert read_state(p).animation
+        put(root, "cache/background.pid", "../../etc")?
+        assert !read_state(p).animation
+    }
+}
+
+test "a quick reading skips the slow firmware values" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let p = fake_sys(root)?
+        let first = read_state(p)
+        put(root, "sys/class/venator/battery0/health_mode", "0\n")?
+        put(root, "sys/class/venator/battery0/calibration_mode", "1\n")?
+        put(root, "sys/class/venator/usb0/off_charging", "0\n")?
+        put(root, "sys/class/venator/gaming0/lcd_overdrive", "1\n")?
+        put(root, "sys/firmware/acpi/platform_profile", "quiet\n")?
+        put(root, "sys/class/power_supply/BAT1/capacity", "55\n")?
+        let quick = read_quick(p, first, true)
+        put(root, "sys/class/power_supply/BAT1/manufacturer", "SMP\n")?
+        assert read_quick(p, first, true).battery.info.is_empty()
+        assert quick.battery.limit == .Some(true) && quick.battery.calibrating == .Some(false)
+        assert quick.battery.usb_off == .Some(20) && quick.overdrive == .Some(false)
+        assert quick.profile == .Some("quiet") && quick.battery.percent == .Some(55)
+        let quicker = read_quick(p, first, false)
+        assert quicker.profile == .Some("balanced") && quicker.battery.percent == .Some(55)
+        let full = read_state(p)
+        assert full.battery.info == [("manufacturer", "SMP")]
+        assert full.battery.limit == .Some(false) && full.battery.calibrating == .Some(true)
+        assert full.battery.usb_off == .Some(0) && full.overdrive == .Some(true)
+    }
+}

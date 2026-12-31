@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Runs the built venator-tui in a pseudo-terminal, against made-up /sys files.
+
+    mkdir -p build && blood build venator_tui.main --release -o build/venator-tui
+    python3 tests/terminal.py [path to venator-tui]
+"""
+import fcntl
+import os
+import pathlib
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+COLS, ROWS = 100, 34
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'}  {name}  {detail}")
+    if not ok:
+        failures.append(name)
+
+
+def fake_machine(root):
+    def put(rel, text):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text)
+
+    kb, bar = "sys/class/venator/keyboard0", "sys/class/venator/lightbar0"
+    put(f"{kb}/mode", "static\n")
+    put(f"{kb}/color", "#c800ff\n")
+    put(f"{kb}/brightness", "200\n")
+    put(f"{kb}/speed", "5\n")
+    put(f"{kb}/direction", "right\n")
+    put(f"{kb}/apply", "")
+    put(f"{kb}/frame", bytes(384))
+    put(f"{kb}/info/available_modes", "off static breathing rainbow snake perkey\n")
+    put(f"{bar}/mode", "static\n")
+    put(f"{bar}/color", "ff0000\n")
+    put(f"{bar}/brightness", "100\n")
+    put(f"{bar}/speed", "5\n")
+    put(f"{bar}/zone_count", "3\n")
+    put(f"{bar}/zone_colors", "ff0000 00ff00 0000ff\n")
+    put(f"{bar}/modes", "0x00 off\n0x01 breathing\n0xff static\n0xfe zones\n")
+    put(f"{bar}/set", "")
+    put("sys/firmware/acpi/platform_profile", "balanced\n")
+    put("sys/firmware/acpi/platform_profile_choices", "quiet balanced performance\n")
+    put("sys/class/power_supply/AC/type", "Mains\n")
+    put("sys/class/power_supply/AC/online", "1\n")
+    put("sys/class/hwmon/hwmon0/name", "acer\n")
+    put("sys/class/hwmon/hwmon0/temp1_input", "48000\n")
+    put("venator", '#!/bin/sh\n'
+        f'echo "$*" >> "{root}/log"\n'
+        f'[ "$1" = power ] && echo "$2" > "{root}/sys/firmware/acpi/platform_profile"\n'
+        # The driver reports what it was last set to.
+        f'cd "{root}/{bar}"\n'
+        'case "$1 $2" in\n'
+        '"lightbar zones") echo zones > mode; echo "$3 $4 $5" > zone_colors;;\n'
+        '"lightbar set") echo "$4" > mode; echo "$6" > color;;\n'
+        'esac\n'
+        'exit 0\n')
+    (root / "venator").chmod(0o755)
+    put("log", "")
+
+
+class Tui:
+    def __init__(self, program, root):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("VENATOR_")}
+        env.update(TERM="xterm-256color", COLORTERM="truecolor",
+                   VENATOR_SYS=str(root / "sys"), VENATOR_CONFIG=str(root / "config"),
+                   VENATOR_CACHE=str(root / "cache"), VENATOR_CLI=str(root / "venator"),
+                   VENATOR_SHARE=str(HERE.parent.parent / "cli"))
+        self.start = time.monotonic()
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            try:
+                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+                os.execve(program, [program], env)
+            finally:
+                os._exit(127)
+        self.saved = termios.tcgetattr(self.fd)
+        self.out = b""
+
+    def read(self, seconds, until=None):
+        """Collects output for a time, or until a text appears."""
+        end = time.monotonic() + seconds
+        got = b""
+        while (left := end - time.monotonic()) > 0:
+            if not select.select([self.fd], [], [], left)[0]:
+                break
+            try:
+                part = os.read(self.fd, 65536)
+            except OSError:
+                break
+            if not part:
+                break
+            got += part
+            if until and until in got:
+                break
+        self.out += got
+        return got
+
+    def send(self, data):
+        os.write(self.fd, data)
+
+    def cpu(self):
+        parts = pathlib.Path(f"/proc/{self.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(parts[11]) + int(parts[12])) / os.sysconf("SC_CLK_TCK")
+
+    def finish(self, seconds=5):
+        """The exit status, or None if it had to be killed."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.read(0.02)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                return status
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+        return None
+
+
+def plain(data):
+    return re.sub(rb"\x1b\[[0-9;?<>=:]*[a-zA-Z]", b"", data).decode("utf-8", "replace")
+
+
+def restored(data):
+    """Left the alternate screen, and mouse reporting is off."""
+    return data.rfind(b"\x1b[?1049l") > data.rfind(b"\x1b[?1049h") >= 0 and \
+        data.rfind(b"\x1b[?1003l") >= data.rfind(b"\x1b[?1003h")
+
+
+def slider_row(tui, word=b"hue"):
+    """The screen row the hue slider was drawn on, counted from 1."""
+    row = 1
+    for m in re.finditer(rb"\x1b\[(\d*)(?:;\d*)?H|(\n)|(" + word + rb")|\x1b\[[0-9;?<>=:]*[a-zA-Z]", tui.out):
+        if m.group(3):
+            return row
+        if m.group(2):
+            row += 1
+        elif m.group(0).endswith(b"H"):
+            row = int(m.group(1) or 1)
+    return 0
+
+
+def started(program, root):
+    tui = Tui(program, root)
+    tui.read(2, until=b"System")
+    tui.read(0.3)
+    return tui
+
+
+def idle(program, root):
+    tui = Tui(program, root)
+    tui.read(2, until=b"System")
+    took = (time.monotonic() - tui.start) * 1000
+    check("first frame", b"POWER" in tui.out and took < 100, f"{took:.0f} ms")
+    tui.read(1)
+    before = tui.cpu()
+    drawn = tui.read(5)
+    used = (tui.cpu() - before) / 5 * 100
+    check("idle CPU", used < 1, f"{used:.2f}%, {len(drawn)} bytes drawn")
+    slowest = 0
+    for key in b"234561234":
+        t = time.monotonic()
+        tui.send(bytes([key]))
+        tui.read(1, until=b"\x1b[")
+        slowest = max(slowest, (time.monotonic() - t) * 1000)
+        tui.read(0.1)
+    check("screen switch", slowest < 20, f"slowest {slowest:.1f} ms")
+    tui.send(b"q")
+    status = tui.finish()
+    check("q quits", status == 0, f"status {status}")
+    check("terminal restored", restored(tui.out))
+
+
+def drag(program, root):
+    colour = root / "sys/class/venator/keyboard0/color"
+    log = root / "log"
+    tui = started(program, root)
+    row = slider_row(tui)
+    before, t = tui.cpu(), time.monotonic()
+    tui.send(f"\x1b[<0;20;{row}M".encode())
+    for i in range(600):
+        tui.send(f"\x1b[<32;{20 + i % 60};{row}M".encode())
+        tui.read(0.003)
+    used = (tui.cpu() - before) / (time.monotonic() - t) * 100
+    live = colour.read_text()
+    check("live colour during the drag", live != "#c800ff\n", f"{live.strip()}, {used:.0f}% CPU")
+    check("nothing saved during the drag", log.read_text() == "")
+    # Past the right end, where the hue is red again.
+    tui.send(f"\x1b[<32;99;{row}M\x1b[<0;99;{row}m".encode())
+    tui.read(1)
+    check("last colour on the hardware", colour.read_text() == "#ff0000\n", colour.read_text().strip())
+    saves = log.read_text().splitlines()
+    check("one save", saves == ["rgb static #ff0000 --brightness 200 --timeout 0"], repr(saves))
+    kept = root / "config/tui.json"
+    check("recent colour kept", kept.exists() and "#ff0000" in kept.read_text())
+    tui.send(b"q")
+    tui.finish()
+
+
+def outside(program, root):
+    venator = root / "sys/class/venator"
+    tui = started(program, root)
+    (root / "sys/firmware/acpi/platform_profile").write_text("performance\n")
+    check("outside change appears", "[Turbo]" in plain(tui.read(2.5, until=b"[Turbo]")))
+    venator.rename(root / "gone")
+    check("driver unloaded", "modprobe" in plain(tui.read(1.5, until=b"modprobe")))
+    (root / "gone").rename(venator)
+    check("driver back", "brightness" in plain(tui.read(1.5, until=b"brightness")))
+    tui.send(b"q")
+    tui.finish()
+
+
+def ending(program, root):
+    log = root / "log"
+    tui = started(program, root)
+    tui.send(f"\x1b[<0;40;{slider_row(tui)}Mq".encode())
+    status = tui.finish()
+    check("quit while dragging still saves", status == 0 and len(log.read_text().splitlines()) == 1, repr(log.read_text()))
+    tui = started(program, root)
+    os.kill(tui.pid, signal.SIGTERM)
+    status = tui.finish()
+    check("SIGTERM", status is not None and restored(tui.out), f"status {status}")
+
+
+def stuck(program, root):
+    """A command that hangs must not keep the user from their shell."""
+    cli = root / "venator"
+    cli.write_text("#!/bin/sh\nexec sleep 15\n")
+    tui = started(program, root)
+    tui.send(f"\x1b[<0;40;{slider_row(tui)}M\x1b[<0;40;{slider_row(tui)}m".encode())
+    tui.read(0.3)
+    t = time.monotonic()
+    tui.send(b"q")
+    status = None
+    while time.monotonic() - t < 6 and status is None:
+        tui.read(0.05)
+        pid, code = os.waitpid(tui.pid, os.WNOHANG)
+        if pid:
+            status = os.waitstatus_to_exitcode(code)
+    took = time.monotonic() - t
+    check("quits despite a stuck command", status is not None and 2 < took < 4, f"{took:.1f} s, status {status}")
+    check("terminal restored after that", restored(tui.out))
+    check("says it may not be saved", "saved" in plain(tui.out))
+    if status is None:
+        os.kill(tui.pid, signal.SIGKILL)
+        os.waitpid(tui.pid, 0)
+
+
+def zones(program, root):
+    """Clicking a block and moving a slider changes only that zone."""
+    bar = root / "sys/class/venator/lightbar0"
+    (bar / "zone_colors").write_text("ff0000 ff0000 ff0000\n")
+    tui = started(program, root)
+    blocks, hue = slider_row(tui, b"middle"), slider_row(tui)
+
+    def click(x, y):
+        tui.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+        tui.read(0.5)
+
+    # The ends of the slider's thirds are pure green and blue.
+    seen = []
+    for block, spot in ((55, 40), (90, 66)):
+        click(block, blocks)
+        click(spot, hue)
+        seen.append((bar / "zone_colors").read_text().split())
+    first, second = seen
+    check("only the middle zone changes", first[0] == first[2] == "ff0000" != first[1], " ".join(first))
+    check("then only the right one", second[:2] == first[:2] and second[2] != "ff0000", " ".join(second))
+    check("both saved", (root / "log").read_text().splitlines()[-1] == f"lightbar zones {' '.join(second)} --brightness 100")
+    tui.send(b"q")
+    tui.finish()
+
+
+PARTS = {"zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
+
+
+def main():
+    program = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent / "build/venator-tui").resolve())
+    if len(sys.argv) > 2:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_machine(pathlib.Path(tmp))
+            PARTS[sys.argv[2]](program, pathlib.Path(tmp))
+        sys.exit(bool(failures))
+    # The parts don't share anything, so they run side by side.
+    running = [subprocess.Popen([sys.executable, __file__, program, part]) for part in PARTS]
+    bad = [part for part, p in zip(PARTS, running) if p.wait()]
+    print(f"failed: {' '.join(bad)}" if bad else "all passed")
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    main()

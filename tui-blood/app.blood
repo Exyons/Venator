@@ -1,0 +1,745 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Everything the interface knows and decides. No files, threads or drawing:
+// actions and events go in, effects for run.blood come out.
+namespace venator_tui
+
+@derive(Copy, Eq)
+pub enum Screen { Lights, Keyboard, Scenes, Power, Battery, System }
+
+@derive(Eq)
+pub enum Target {
+    Keyboard
+    Lightbar
+    Zone { index: u64 }
+    /// Can be empty: keys are being chosen, but none is selected.
+    Keys { cells: Vec<u64> }
+}
+
+@derive(Copy, Eq)
+pub enum Slider { Hue, Saturation, Brightness, Speed }
+
+@derive(Eq)
+pub enum Action {
+    Go { screen: Screen }
+    /// `at` is 0 to 1.
+    SetSlider { slider: Slider, at: f32 }
+    Adjust { slider: Slider, by: i32 }
+    /// The mouse button went up.
+    Release
+    PickTarget { target: Target }
+    ToggleKey { cell: u64 }
+    DragKey { cell: u64 }
+    KeyNames { text: str }
+    ResetKeys
+    ToggleBoth
+    Effect { name: str }
+    Direction { name: str }
+    Hex { text: str }
+    Power { name: str }
+    StartHex
+    StartKeys
+    Type { code: u32 }
+    Backspace
+    Submit
+    Cancel
+    CycleTheme
+    Help
+    Scroll { by: i32 }
+    Quit
+}
+
+pub enum Effect {
+    LiveKeyboard { live: Live<KbLive> }
+    LiveLightbar { live: Live<BarLive> }
+    Run { job: Job }
+    SavePrefs
+    Quit
+}
+
+/// What the threads report.
+pub enum Event {
+    Read { state: State }
+    Written { target: SaveTag, seq: u64, error: Option<str> }
+    Finished { done: Done }
+}
+
+@derive(Copy, Eq)
+pub enum Field { Hex, Keys }
+
+pub struct Typing {
+    pub field: Field
+    pub text: str
+}
+
+pub struct App {
+    /// The newest reading from the hardware.
+    pub hw: State
+    /// What the controls show. It differs from `hw` during a change.
+    pub kb: Option<Keyboard>
+    pub bar: Option<Lightbar>
+    pub prefs: Prefs
+    pub keymap: Keymap
+    pub screen: Screen
+    pub target: Target
+    pub hsv: Hsv
+    pub both: bool
+    pub cols: u16
+    pub rows: u16
+    pub scroll: u32
+    pub help: bool
+    pub message: Option<str>
+    pub typing: Option<Typing>
+    pub drag: Option<Slider>
+    /// Set while dragging over keys: whether they are being added.
+    pub key_drag: Option<bool>
+    pub quitting: bool
+    priv queue: Queue
+    priv kb_seq: u64
+    priv bar_seq: u64
+    priv kb_written: u64
+    priv bar_written: u64
+    /// Changed since the last save.
+    priv kb_changed: bool
+    priv bar_changed: bool
+    priv colour_changed: bool
+    priv release_at: Option<u64>
+    /// An animation is being stopped, so live writes have to wait.
+    priv stopping: bool
+    /// The keyboard before any keys were painted.
+    pub kb_before: Option<Keyboard>
+    priv power_wanted: Option<str>
+}
+
+const PAUSE_NS: u64 = 300_000_000
+const TYPING_MAX: u64 = 120
+
+pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
+    let a = App {
+        hw: state.clone(), kb: state.keyboard.clone(), bar: state.lightbar.clone()
+        prefs: prefs.clone(), keymap: keymap.clone()
+        screen: .Lights, target: .Keyboard, hsv: Hsv { h: 0.0, s: 1.0, v: 1.0 }, both: false
+        cols: 80, rows: 24, scroll: 0, help: false, message: .None, typing: .None
+        drag: .None, key_drag: .None, quitting: false
+        queue: Queue.new(), kb_seq: 0, bar_seq: 0, kb_written: 0, bar_written: 0
+        kb_changed: false, bar_changed: false, colour_changed: false, release_at: .None
+        stopping: false, kb_before: .None, power_wanted: .None
+    }
+    a.fix_target()
+    a.follow_colour()
+    a
+}
+
+pub fn App.resize(mut a: App, cols: u16, rows: u16) {
+    a.cols = cols
+    a.rows = rows
+    a.scroll = 0
+}
+
+/// The power mode to show: the one just asked for, else the real one.
+pub fn App.power(a: App) -> str {
+    if a.power_wanted is .Some(name) { return name.clone() }
+    if a.hw.profile is .Some(name) { return name.clone() }
+    ""
+}
+
+/// When `tick` has to run next.
+pub fn App.deadline(a: App) -> Option<u64> { a.release_at }
+
+/// The lightbar modes that show the chosen colour.
+pub fn bar_uses_colour(mode: str) -> bool {
+    mode != "off" && mode != "neon" && mode != "rainbow" && mode != "zones" && !mode.is_empty()
+}
+
+/// The target can go away: another driver, or a selection that was cleared.
+priv fn App.fix_target(mut a: App) {
+    let zones: u64 = 0
+    if a.bar is .Some(bar) { zones = bar.zones.len() }
+    let fine = match a.target {
+        .Keyboard => a.kb.is_some() || a.bar.is_none(),
+        .Lightbar => a.bar.is_some(),
+        .Zone { index } => index < zones,
+        .Keys { .. } => a.kb.is_some(),
+    }
+    if fine { return }
+    let on_bar = match a.target {
+        .Zone { .. } => a.bar.is_some(),
+        _ => a.kb.is_none() && a.bar.is_some(),
+    }
+    a.target = if on_bar { .Lightbar } else { .Keyboard }
+}
+
+/// What a zone looks like now, whatever the lightbar's mode.
+pub fn zone_colour(bar: Lightbar, index: u64) -> Rgb {
+    if bar.mode != "zones" { return if bar_uses_colour(bar.mode) { bar.color } else { BLACK } }
+    if index < bar.zones.len() { bar.zones[index] } else { BLACK }
+}
+
+/// Turns on separate zones, all starting with the colour they show.
+priv fn split_zones(mut bar: Lightbar) {
+    if bar.mode == "zones" { return }
+    let look = zone_colour(bar, 0)
+    bar.zones = Vec.filled(bar.zones.len(), look)
+    bar.mode = "zones"
+}
+
+/// The colour the current target has now.
+pub fn App.colour(a: App) -> Rgb {
+    if a.target is .Lightbar {
+        if a.bar is .Some(bar) { return bar.color }
+        return BLACK
+    }
+    if a.target is .Zone { index } {
+        if a.bar is .Some(bar) { return zone_colour(bar, index) }
+        return BLACK
+    }
+    let .Some(kb) = a.kb else { return BLACK }
+    if a.target is .Keys { cells } {
+        if kb.mode == "perkey" && !cells.is_empty() && cells[0] < kb.frame.len() { return kb.frame[cells[0]] }
+    }
+    kb.color
+}
+
+/// Moves the colour sliders to the target's colour. They stay put if they
+/// already mean that colour, so grey keeps its hue.
+priv fn App.follow_colour(mut a: App) {
+    let c = a.colour()
+    if hsv_to_rgb(a.hsv) != c { a.hsv = hsv_from_rgb(c, a.hsv) }
+}
+
+pub fn App.on_bar(a: App) -> bool { a.target is .Lightbar || a.target is .Zone { .. } }
+
+/// The mode, brightness and speed shown for the current target.
+pub fn App.mode(a: App) -> str {
+    if a.on_bar() {
+        if a.bar is .Some(bar) { return bar.mode.clone() }
+        return ""
+    }
+    if a.kb is .Some(kb) { return kb.mode.clone() }
+    ""
+}
+
+pub fn App.has_speed(a: App) -> bool {
+    let mode = a.mode()
+    if mode.is_empty() || mode == "static" || mode == "off" { return false }
+    if a.on_bar() { return mode != "zones" }
+    if mode == "perkey" { return false }
+    let .Some(kb) = a.kb else { return false }
+    kb.speed.is_some()
+}
+
+pub fn App.has_direction(a: App) -> bool {
+    if a.on_bar() { return false }
+    let .Some(kb) = a.kb else { return false }
+    kb.mode == "rainbow" && kb.direction.is_some()
+}
+
+/// A slider's position, 0 to 1, and the text beside it.
+pub fn App.slider(a: App, s: Slider) -> (f32, str) {
+    match s {
+        .Hue => (a.hsv.h / 360.0, "${std.f32.round(a.hsv.h).to_u32()}°"),
+        .Saturation => (a.hsv.s, "${std.f32.round(a.hsv.s * 100.0).to_u32()}%"),
+        .Brightness => {
+            let level: u8 = 0
+            if a.on_bar() {
+                if a.bar is .Some(bar) { level = bar.brightness }
+            } else if a.kb is .Some(kb) {
+                level = kb.brightness
+            }
+            (level.to_f32() / 255.0, "${(level.to_u32() * 100 + 127) / 255}%")
+        },
+        .Speed => {
+            if a.on_bar() {
+                let speed: u8 = 0
+                if a.bar is .Some(bar) { speed = bar.speed }
+                return (speed.to_f32() / 255.0, "$speed")
+            }
+            let speed: u8 = 1
+            if a.kb is .Some(kb) { speed = kb.speed ?? 1 }
+            if speed < 1 { speed = 1 }
+            ((speed - 1).to_f32() / 8.0, "$speed")
+        },
+    }
+}
+
+priv fn clamp01(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+
+pub fn kb_live(kb: Keyboard) -> KbLive {
+    if kb.mode == "perkey" { return KbLive.Keys { frame: kb.frame.clone(), brightness: kb.brightness } }
+    if kb.mode == "static" { return KbLive.Solid { color: kb.color, brightness: kb.brightness } }
+    KbLive.Effect { mode: kb.mode.clone(), color: kb.color, brightness: kb.brightness }
+}
+
+pub fn bar_live(bar: Lightbar) -> BarLive {
+    let number: u8 = 255
+    for m in bar.modes { if m.1 == bar.mode { number = m.0 } }
+    let zones: Option<Vec<Rgb>> = .None
+    if bar.mode == "zones" { zones = .Some(bar.zones.clone()) }
+    BarLive { mode: bar.mode.clone(), number, color: bar.color, brightness: bar.brightness, speed: bar.speed, zones: move zones }
+}
+
+priv fn kb_job(kb: Keyboard, timeout: u8, after_seq: u64) -> Job {
+    Job { args: keyboard_args(kb_live(kb), kb.speed, kb.direction, timeout), after_seq, tag: .Keyboard }
+}
+
+/// Shows a keyboard change and sends it to the hardware.
+priv fn App.set_kb(mut a: App, move kb: Keyboard, mut out: Vec<Effect>) {
+    a.kb = .Some(move kb)
+    a.kb_changed = true
+    a.send_kb(mut out)
+}
+
+priv fn App.send_kb(mut a: App, mut out: Vec<Effect>) {
+    let .Some(kb) = a.kb else { return }
+    if a.stopping { return }
+    if a.hw.animation {
+        // It would paint over a live colour. `venator` stops it.
+        a.stopping = true
+        a.kb_changed = false
+        a.queue.add(kb_job(kb, a.prefs.timeout, 0))
+        return
+    }
+    a.kb_seq += 1
+    out.push(Effect.LiveKeyboard { live: Live { seq: a.kb_seq, value: kb_live(kb) } })
+}
+
+priv fn App.set_bar(mut a: App, move bar: Lightbar, mut out: Vec<Effect>) {
+    a.bar_seq += 1
+    out.push(Effect.LiveLightbar { live: Live { seq: a.bar_seq, value: bar_live(bar) } })
+    a.bar = .Some(move bar)
+    a.bar_changed = true
+}
+
+/// True, with a message, when keys are being chosen but none is selected.
+priv fn App.nothing_selected(mut a: App) -> bool {
+    if a.target is .Keys { cells } {
+        if cells.is_empty() {
+            a.message = .Some("No key is selected. Click a key, or choose the whole keyboard.")
+            return true
+        }
+    }
+    false
+}
+
+/// Gives the current target, or both devices, the colour of the sliders.
+priv fn App.paint_colour(mut a: App, mut out: Vec<Effect>) {
+    let c = hsv_to_rgb(a.hsv)
+    let to_kb = a.both || !a.on_bar()
+    let to_bar = a.both || a.on_bar()
+    if to_kb && a.kb is .Some(old) {
+        let kb = old.clone()
+        if a.target is .Keys { cells } {
+            if kb.mode != "perkey" {
+                let base = if uses_colour(kb.mode) { kb.color } else { BLACK }
+                kb.frame = Vec.filled(CELLS, base)
+                kb.mode = "perkey"
+            }
+            if a.kb_before.is_none() { a.kb_before = .Some(old.clone()) }
+            for cell in cells { if cell < kb.frame.len() { kb.frame[cell] = c } }
+        } else {
+            if !uses_colour(kb.mode) { kb.mode = "static" }
+            kb.color = c
+        }
+        if kb != old {
+            a.colour_changed = true
+            a.set_kb(move kb, mut out)
+        }
+    }
+    if to_bar && a.bar is .Some(old) {
+        let bar = old.clone()
+        if a.target is .Zone { index } {
+            split_zones(mut bar)
+            if index < bar.zones.len() { bar.zones[index] = c }
+        } else {
+            if !bar_uses_colour(bar.mode) { bar.mode = "static" }
+            bar.color = c
+        }
+        if bar != old {
+            a.colour_changed = true
+            a.set_bar(move bar, mut out)
+        }
+    }
+}
+
+priv fn App.set_level(mut a: App, level: u8, mut out: Vec<Effect>) {
+    if a.both || !a.on_bar() {
+        if a.kb is .Some(old) {
+            let kb = old.clone()
+            kb.brightness = level
+            if kb.mode == "off" { kb.mode = "static" }
+            if kb != old { a.set_kb(move kb, mut out) }
+        }
+    }
+    if a.both || a.on_bar() {
+        if a.bar is .Some(old) {
+            let bar = old.clone()
+            bar.brightness = level
+            if bar.mode == "off" { bar.mode = "static" }
+            if bar != old { a.set_bar(move bar, mut out) }
+        }
+    }
+}
+
+priv fn App.set_speed(mut a: App, at: f32, mut out: Vec<Effect>) {
+    if a.on_bar() {
+        if a.bar is .Some(old) {
+            let bar = old.clone()
+            bar.speed = std.f32.round(at * 255.0).to_u8()
+            if bar != old { a.set_bar(move bar, mut out) }
+        }
+        return
+    }
+    if a.kb is .Some(old) {
+        let kb = old.clone()
+        kb.speed = .Some(1 + std.f32.round(at * 8.0).to_u8())
+        // The keyboard's speed is only sent by `venator`, on release.
+        if kb != old {
+            a.kb = .Some(move kb)
+            a.kb_changed = true
+        }
+    }
+}
+
+priv fn App.set_slider(mut a: App, s: Slider, at: f32, mut out: Vec<Effect>) {
+    let x = clamp01(at)
+    if (s == .Hue || s == .Saturation) && a.nothing_selected() { return }
+    match s {
+        .Hue => {
+            a.hsv.h = x * 360.0
+            // A grey or black has no visible hue to change.
+            if a.hsv.s == 0.0 { a.hsv.s = 1.0 }
+            if a.hsv.v == 0.0 { a.hsv.v = 1.0 }
+            a.paint_colour(mut out)
+        },
+        .Saturation => {
+            a.hsv.s = x
+            if a.hsv.v == 0.0 { a.hsv.v = 1.0 }
+            a.paint_colour(mut out)
+        },
+        .Brightness => a.set_level(std.f32.round(x * 255.0).to_u8(), mut out),
+        .Speed => if a.has_speed() { a.set_speed(x, mut out) },
+    }
+}
+
+/// One arrow key press on a slider.
+priv fn step_of(a: App, s: Slider) -> f32 {
+    match s {
+        .Hue => 5.0 / 360.0,
+        .Saturation => 0.05,
+        .Brightness => 13.0 / 255.0,
+        .Speed => if a.on_bar() { 13.0 / 255.0 } else { 1.0 / 8.0 },
+    }
+}
+
+/// Queues one save for everything that changed.
+priv fn App.save(mut a: App, mut out: Vec<Effect>) {
+    a.release_at = .None
+    if a.kb_changed && a.kb is .Some(kb) { a.queue.add(kb_job(kb, a.prefs.timeout, a.kb_seq)) }
+    if a.bar_changed && a.bar is .Some(bar) {
+        a.queue.add(Job { args: lightbar_args(bar_live(bar)), after_seq: a.bar_seq, tag: .Lightbar })
+    }
+    a.kb_changed = false
+    a.bar_changed = false
+    if a.colour_changed {
+        a.colour_changed = false
+        a.prefs.remember(hsv_to_rgb(a.hsv))
+        out.push(.SavePrefs)
+    }
+}
+
+/// Starts the next command, or quits once everything is saved.
+priv fn App.pump(mut a: App, mut out: Vec<Effect>) {
+    if a.queue.next(a.kb_written, a.bar_written) is .Some(job) { out.push(Effect.Run { job: job.clone() }) }
+    if a.quitting && a.queue.is_empty() { out.push(.Quit) }
+}
+
+priv fn App.pick_effect(mut a: App, name: str, mut out: Vec<Effect>) {
+    if a.on_bar() {
+        if a.bar is .Some(old) {
+            let bar = old.clone()
+            if name == "zones" {
+                // Bring back the zones chosen before, if there were any.
+                let chosen = false
+                for c in bar.zones { if c != bar.zones[0] { chosen = true } }
+                if chosen { bar.mode = "zones" } else { split_zones(mut bar) }
+                // The next colour is for one zone, not for all of them.
+                if a.target is .Lightbar && !bar.zones.is_empty() { a.target = Target.Zone { index: 0 } }
+            } else {
+                bar.mode = name.clone()
+                a.target = .Lightbar
+            }
+            a.set_bar(move bar, mut out)
+        }
+    } else if a.kb is .Some(old) {
+        let kb = old.clone()
+        kb.mode = name.clone()
+        if name != "perkey" { a.target = .Keyboard }
+        a.set_kb(move kb, mut out)
+    }
+    a.follow_colour()
+}
+
+/// Cells named in a text such as `W, A, space`; fails with the unknown name.
+priv fn App.cells_named(a: App, text: str) -> Result<Vec<u64>, str> {
+    let cells: Vec<u64> = []
+    for word in std.text.split_whitespace(text.replace(",", " ")) {
+        let wanted = std.text.ascii_lower_str(word)
+        let found: Option<u64> = .None
+        for k in a.keymap.cells { if std.text.ascii_lower_str(k.0) == wanted { found = .Some(k.1) } }
+        let .Some(cell) = found else { return .Err(word.clone()) }
+        if !cells.contains(cell) { cells.push(cell) }
+    }
+    .Ok(move cells)
+}
+
+priv fn App.select_key(mut a: App, cell: u64, add: bool) {
+    let cells: Vec<u64> = []
+    if a.target is .Keys { cells: old } { for c in old { if c != cell { cells.push(c) } } }
+    if add { cells.push(cell) }
+    a.both = false
+    a.target = Target.Keys { cells: move cells }
+    a.fix_target()
+    a.follow_colour()
+}
+
+pub fn App.key_selected(a: App, cell: u64) -> bool {
+    if a.target is .Keys { cells } { return cells.contains(cell) }
+    false
+}
+
+priv fn App.set_hex(mut a: App, text: str, mut out: Vec<Effect>) {
+    let .Some(c) = parse_rgb(text.trim()) else {
+        a.message = .Some("'$text' isn't a colour. Use six hex digits, such as c800ff.")
+        return
+    }
+    if a.nothing_selected() { return }
+    a.hsv = hsv_from_rgb(c, a.hsv)
+    a.paint_colour(mut out)
+    a.save(mut out)
+}
+
+priv fn App.set_names(mut a: App, text: str) {
+    match a.cells_named(text) {
+        .Ok(cells) => {
+            if cells.is_empty() { return }
+            a.both = false
+            a.target = Target.Keys { cells: cells.clone() }
+            a.follow_colour()
+        },
+        .Err(name) => a.message = .Some("There is no key called '$name'."),
+    }
+}
+
+pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    if !(action is .Scroll { .. }) { a.message = .None }
+    match action {
+        .Go { screen } => {
+            if screen == a.screen { return out }
+            if a.drag.is_some() { a.save(mut out) }
+            a.drag = .None
+            a.key_drag = .None
+            // Keys are chosen on the Keyboard screen, zones on Lights.
+            if screen == .Keyboard || a.target is .Keys { .. } {
+                a.both = false
+                a.target = .Keyboard
+                a.kb_before = .None
+                a.follow_colour()
+            }
+            a.screen = screen
+            a.scroll = 0
+        },
+        .SetSlider { slider, at } => {
+            a.drag = .Some(slider)
+            a.release_at = .None
+            a.set_slider(slider, at, mut out)
+        },
+        .Adjust { slider, by } => {
+            let at = a.slider(slider).0 + step_of(a, slider) * by.to_f32()
+            a.set_slider(slider, at, mut out)
+            a.release_at = .Some(now_ns + PAUSE_NS)
+        },
+        .Release => {
+            a.drag = .None
+            a.key_drag = .None
+            a.save(mut out)
+        },
+        .PickTarget { target } => {
+            a.target = target.clone()
+            a.both = false
+            a.kb_before = .None
+            a.fix_target()
+            a.follow_colour()
+        },
+        .ToggleKey { cell } => {
+            let add = !a.key_selected(cell)
+            a.key_drag = .Some(add)
+            a.select_key(cell, add)
+        },
+        .DragKey { cell } => if a.key_drag is .Some(add) { a.select_key(cell, add) },
+        .KeyNames { text } => a.set_names(text),
+        .ResetKeys => {
+            a.target = .Keyboard
+            if a.kb_before is .Some(kb) {
+                a.set_kb(kb.clone(), mut out)
+                a.save(mut out)
+            }
+            a.kb_before = .None
+            a.fix_target()
+            a.follow_colour()
+        },
+        .ToggleBoth => {
+            a.both = !a.both
+            if a.both && !(a.target is .Lightbar) { a.target = .Keyboard }
+            a.fix_target()
+            a.follow_colour()
+        },
+        .Effect { name } => {
+            a.pick_effect(name, mut out)
+            a.save(mut out)
+        },
+        .Direction { name } => {
+            if a.kb is .Some(old) {
+                let kb = old.clone()
+                kb.direction = .Some(name.clone())
+                a.kb = .Some(move kb)
+                a.kb_changed = true
+                a.save(mut out)
+            }
+        },
+        .Hex { text } => a.set_hex(text, mut out),
+        .Power { name } => {
+            a.power_wanted = .Some(name.clone())
+            a.queue.add(Job { args: ["power", name.clone()], after_seq: 0, tag: .None })
+        },
+        .StartHex => a.typing = .Some(Typing { field: .Hex, text: "" }),
+        .StartKeys => a.typing = .Some(Typing { field: .Keys, text: "" }),
+        .Type { code } => {
+            if a.typing is .Some(t) {
+                let text = t.text.clone()
+                if text.len() < TYPING_MAX && std.text.Char.check(code) is .Some(c) { std.text.push_char(mut text, c) }
+                a.typing = .Some(Typing { field: t.field, text: move text })
+            }
+        },
+        .Backspace => {
+            if a.typing is .Some(t) {
+                let keep: u64 = if t.text.is_empty() { 0 } else { std.text.prev_grapheme(t.text, t.text.len()) }
+                let text: str = t.text[..keep].clone()
+                a.typing = .Some(Typing { field: t.field, text: move text })
+            }
+        },
+        .Submit => {
+            if a.typing is .Some(t) {
+                let (field, text) = (t.field, t.text.clone())
+                a.typing = .None
+                match field {
+                    .Hex => a.set_hex(text, mut out),
+                    .Keys => a.set_names(text),
+                }
+            }
+        },
+        .Cancel => a.typing = .None,
+        .CycleTheme => {
+            a.prefs.theme = a.prefs.theme.next()
+            out.push(.SavePrefs)
+        },
+        .Help => a.help = !a.help,
+        .Scroll { by } => {
+            let to = a.scroll.to_i64() + by.to_i64()
+            a.scroll = if to < 0 { 0 } else { to.to_u32() }
+        },
+        .Quit => {
+            // A second press doesn't wait for the save.
+            if a.quitting {
+                out.push(.Quit)
+                return out
+            }
+            a.save(mut out)
+            a.quitting = true
+        },
+    }
+    a.pump(mut out)
+    out
+}
+
+priv fn App.kb_busy(a: App) -> bool { a.kb_changed || a.stopping || a.queue.has(.Keyboard) }
+
+priv fn App.bar_busy(a: App) -> bool { a.bar_changed || a.queue.has(.Lightbar) }
+
+/// Shows the hardware's own values wherever nothing is being changed.
+/// Returns true if anything moved.
+priv fn App.follow_hardware(mut a: App) -> bool {
+    if a.hw.keyboard.is_none() {
+        a.kb_changed = false
+        a.stopping = false
+        a.kb_before = .None
+    }
+    if a.hw.lightbar.is_none() { a.bar_changed = false }
+    let moved = false
+    if (!a.kb_busy() || a.hw.keyboard.is_none()) && a.kb != a.hw.keyboard {
+        a.kb = a.hw.keyboard.clone()
+        moved = true
+    }
+    if (!a.bar_busy() || a.hw.lightbar.is_none()) && a.bar != a.hw.lightbar {
+        a.bar = a.hw.lightbar.clone()
+        moved = true
+    }
+    if moved {
+        a.fix_target()
+        if a.drag.is_none() { a.follow_colour() }
+    }
+    moved
+}
+
+/// Takes in a report from a thread. True when something on screen changed.
+pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
+    let out: Vec<Effect> = []
+    let changed = false
+    match event {
+        .Read { state } => {
+            changed = state != a.hw
+            // Keep what `Finished` already said until the file agrees.
+            a.hw = state.clone()
+            if a.follow_hardware() { changed = true }
+        },
+        .Written { target, seq, error } => {
+            if target == .Keyboard { a.kb_written = std.num.max(a.kb_written, seq) }
+            if target == .Lightbar { a.bar_written = std.num.max(a.bar_written, seq) }
+            if error is .Some(text) {
+                a.message = .Some(text.clone())
+                changed = true
+            }
+        },
+        .Finished { done } => {
+            changed = true
+            let tag = a.queue.finished()
+            if tag == .Keyboard && a.stopping {
+                a.stopping = false
+                a.hw.animation = false
+                // Catch up with changes made while it was being stopped.
+                if a.kb_changed && done.error.is_none() { a.send_kb(mut out) }
+            }
+            if done.error is .Some(text) {
+                a.message = .Some(text.clone())
+                if tag == .None { a.power_wanted = .None }
+                let _ = a.follow_hardware()
+            } else if tag == .None && a.power_wanted is .Some(name) {
+                a.hw.profile = .Some(name.clone())
+                a.power_wanted = .None
+            }
+        },
+    }
+    a.pump(mut out)
+    (changed, move out)
+}
+
+/// Saves once arrow keys have been still for a moment.
+pub fn App.tick(mut a: App, now_ns: u64) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    if a.release_at is .Some(at) {
+        if now_ns >= at {
+            a.save(mut out)
+            a.pump(mut out)
+        }
+    }
+    out
+}

@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The threads and the event loop. Only this file connects the app to the
+// terminal, the hardware and the `venator` command.
+namespace venator_tui
+
+const READ_EVERY_NS: u64 = 1_000_000_000
+/// Every this many readings, the slow firmware values are read too.
+const FULL_EVERY: u32 = 30
+const QUIT_LIMIT_NS: u64 = 3_000_000_000
+
+/// Work for the command thread.
+enum Chore {
+    Command { job: Job }
+    Prefs { prefs: Prefs }
+}
+
+/// What went wrong with a write, in words that help.
+priv fn write_error(e: std.sys.IoError) -> str {
+    if e.kind is .Denied || e.kind is .NotPermitted {
+        return "No permission to change the lights. Join the 'venator' group, then log out and in."
+    }
+    if e.kind is .NotFound { return "The driver isn't loaded." }
+    "The driver refused the change."
+}
+
+/// Recent colours and the theme aren't worth an error message.
+priv fn keep_prefs(p: Paths, prefs: Prefs) needs { std.sys.Fs } {
+    match try save_prefs(p, prefs) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+/// Reads the hardware every second, the power mode every two, and reports
+/// what changed. A message in
+/// `ask` makes it read, and report, at once.
+priv fn reader_loop(p: Paths, first: State, ask: std.sync.Channel<bool>, report: State -> ()) needs { std.sys.Fs } {
+    let last = first.clone()
+    let quick: u32 = 0
+    while true {
+        let forced = false
+        match ask.recv_timeout(READ_EVERY_NS) {
+            .Ok(_) => forced = true,
+            .Err(.Timeout) => (),
+            .Err(.Closed) => break,
+        }
+        quick = if forced || quick >= FULL_EVERY { 0 } else { quick + 1 }
+        let now = if quick == 0 { read_state(p) } else { read_quick(p, last, quick % 2 == 0) }
+        if forced || now != last {
+            report(now)
+            last = move now
+        }
+    }
+}
+
+priv fn earliest(a: u64, b: u64) -> u64 { if a == 0 { b } else if b == 0 { a } else { std.num.min(a, b) } }
+
+/// Runs the interface. Returns the exit status.
+pub fn run(p: Paths) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+            terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    let first = read_state(p)
+    let app = App.new(first, load_prefs(p), load_keymap(p))
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    defer terminal.WakeChannel.close(move wake)
+    // 0 means unbounded: sending never waits.
+    let inbox = std.sync.Channel.new<Event>(0)
+    let ask = std.sync.Channel.new<bool>(0)
+    let chores = std.sync.Channel.new<Chore>(0)
+    let kb_live = std.sync.Channel.new<Live<KbLive>>(0)
+    let bar_live = std.sync.Channel.new<Live<BarLive>>(0)
+    let status: u8 = 0
+    scope {
+        let reader = fork {
+            reader_loop(p, first, ask, { state =>
+                let _ = inbox.try_send(Event.Read { state: state.clone() })
+                let _ = waker.wake()
+            })
+        }
+        let kb_writer = fork {
+            writer_loop(kb_live, { v =>
+                match try write_keyboard(p, v) {
+                    .Ok(_) => .None,
+                    .Err(e) => .Some(write_error(e)),
+                }
+            }, { seq, error =>
+                let _ = inbox.try_send(Event.Written { target: .Keyboard, seq, error: error.clone() })
+                let _ = waker.wake()
+            })
+        }
+        let bar_writer = fork {
+            writer_loop(bar_live, { v =>
+                match try write_lightbar(p, v) {
+                    .Ok(_) => .None,
+                    .Err(e) => .Some(write_error(e)),
+                }
+            }, { seq, error =>
+                let _ = inbox.try_send(Event.Written { target: .Lightbar, seq, error: error.clone() })
+                let _ = waker.wake()
+            })
+        }
+        let helper = fork {
+            while true {
+                match move (try chores.recv()) {
+                    .Ok(.Command { job }) => {
+                        let _ = inbox.try_send(Event.Finished { done: run_job(p.cli, job.args) })
+                        // The next reading shows what the command did.
+                        let _ = ask.try_send(true)
+                        let _ = waker.wake()
+                    },
+                    .Ok(.Prefs { prefs }) => keep_prefs(p, prefs),
+                    .Err(_) => break,
+                }
+            }
+        }
+        status = interface(mut app, wake, inbox, chores, kb_live, bar_live)
+        if !app.queue.is_empty() {
+            // A command hangs. Waiting for its thread would hold the shell.
+            keep_prefs(p, app.prefs)
+            std.sys.Stdio.eprintln("venator: a command didn't finish, so the last change may not be saved")
+            std.os.exit(1)
+        }
+        ask.close()
+        kb_live.close()
+        bar_live.close()
+        chores.close()
+        let _ = reader.join()
+        let _ = kb_writer.join()
+        let _ = bar_writer.join()
+        let _ = helper.join()
+    }
+    std.sync.Channel.release(inbox)
+    std.sync.Channel.release(ask)
+    std.sync.Channel.release(chores)
+    std.sync.Channel.release(kb_live)
+    std.sync.Channel.release(bar_live)
+    if app.message is .Some(text) { std.sys.Stdio.eprintln("venator: $text") }
+    status
+}
+
+/// Draws and handles input until the user quits.
+priv fn interface(
+    mut app: App,
+    wake: terminal.WakeChannel,
+    inbox: std.sync.Channel<Event>,
+    chores: std.sync.Channel<Chore>,
+    kb_live: std.sync.Channel<Live<KbLive>>,
+    bar_live: std.sync.Channel<Live<BarLive>>,
+) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let config = tui.RunConfig { title: "Venator" }
+    let rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let h = tui.open_host(config)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        std.sys.Stdio.eprintln("venator: the interface needs a terminal")
+        return 1
+    }
+    let ws = h.size()
+    if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
+    app.resize(rt.cols, rt.rows)
+    let scratch: [u8; 4096] = [0; 4096]
+    let events = Vec.with_capacity<terminal.Event>(64)
+    let status: u8 = 0
+    let quit = false
+    let focused = false
+    let give_up: u64 = 0
+    let next_frame: u64 = 0
+
+    while !quit && h.is_tty() {
+        if rt.modes.want != 0 { if !h.apply(mut rt.modes) {
+            status = 1
+            break
+        } }
+        // At most 60 frames a second, 30 on battery.
+        let now = h.now()
+        if rt.is_dirty() && now >= next_frame {
+            let _ = rt.render_with_canvas(now, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
+            if !focused {
+                focused = true
+                start_focus(mut rt)
+            }
+            if !rt.flush(mut h) {
+                status = 1
+                break
+            }
+            next_frame = now + (if app.hw.on_ac == .Some(false) { 33_000_000 } else { 16_000_000 })
+        }
+        let until = earliest(app.deadline() ?? 0, give_up)
+        if rt.is_dirty() { until = earliest(until, next_frame) }
+        let ready = rt.poll_host(mut h, wake, rt.keys.wait_deadline(until), mut scratch)
+        if ready < 0 {
+            status = 1
+            break
+        }
+        if app.cols != rt.cols || app.rows != rt.rows {
+            app.resize(rt.cols, rt.rows)
+            rt.mark_dirty()
+        }
+
+        let todo: Vec<Effect> = []
+        while true {
+            match move inbox.try_recv() {
+                .Ok(event) => {
+                    let (changed, more) = app.receive(event)
+                    if changed { rt.mark_dirty() }
+                    todo.append_move(move more)
+                },
+                .Err(_) => break,
+            }
+        }
+        let at = h.now()
+        todo.append_move(app.tick(at))
+
+        events.clear()
+        rt.step_bytes(b"", at, mut events)
+        h.sync_input_deadline(rt.keys.deadline)
+        let stale = false
+        for ev in events {
+            // Several inputs can arrive together. Each has to see the screen
+            // the one before it left, except while a slider is moving.
+            if stale {
+                let _ = rt.paint_with_canvas(at, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
+                rt.mark_dirty()
+                stale = false
+            }
+            if ev is .Paste { span } {
+                if app.typing.is_some() { for a in pasted(rt.rx.view_of(), span) { todo.append_move(app.act(a, at)) } }
+                rt.mark_dirty()
+                continue
+            }
+            if action_for(ev, app, mut rt) is .Some(action) {
+                todo.append_move(app.act(action, at))
+                rt.mark_dirty()
+                stale = app.drag.is_none()
+            }
+        }
+
+        for e in todo {
+            match e {
+                .LiveKeyboard { live } => { let _ = kb_live.try_send(live.clone()) },
+                .LiveLightbar { live } => { let _ = bar_live.try_send(live.clone()) },
+                .Run { job } => { let _ = chores.try_send(Chore.Command { job: job.clone() }) },
+                .SavePrefs => { let _ = chores.try_send(Chore.Prefs { prefs: app.prefs.clone() }) },
+                .Quit => quit = true,
+            }
+        }
+        if app.quitting && give_up == 0 { give_up = at + QUIT_LIMIT_NS }
+        if give_up != 0 && at >= give_up { quit = true }
+    }
+    let _ = terminal.Host.close(move h)
+    status
+}
+
+/// Pasted text, as if it was typed.
+priv fn pasted(rx: [u8], span: std.bytes.Span) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let from = span.off.to_u64()
+    let to = from + span.len.to_u64()
+    if to > rx.len() { return out }
+    let text = std.text.from_utf8_lossy(rx[from..to])
+    for c in std.text.chars(text) {
+        let code: u32 = c
+        if code >= 32 && code != 127 { out.push(.Type { code }) }
+    }
+    out
+}

@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The few controls the screens are made of.
+namespace venator_tui
+
+// Canvas tags, so a click can be traced back to what was drawn there.
+const TAG_HUE: u32 = 1
+const TAG_SATURATION: u32 = 2
+const TAG_BRIGHTNESS: u32 = 3
+const TAG_SPEED: u32 = 4
+const TAG_KEYS: u32 = 5
+const TAG_LOGO: u32 = 6
+
+const LABEL_WIDTH: u16 = 11
+const KEY_ROWS: u64 = 6
+
+pub fn tag_of(s: Slider) -> u32 {
+    match s {
+        .Hue => TAG_HUE,
+        .Saturation => TAG_SATURATION,
+        .Brightness => TAG_BRIGHTNESS,
+        .Speed => TAG_SPEED,
+    }
+}
+
+pub fn slider_of(tag: u32) -> Option<Slider> {
+    match tag {
+        1 => .Some(.Hue),
+        2 => .Some(.Saturation),
+        3 => .Some(.Brightness),
+        4 => .Some(.Speed),
+        _ => .None,
+    }
+}
+
+pub struct Chip {
+    pub key: str
+    pub label: str
+    pub on: bool
+    pub action: Action
+}
+
+pub fn Chip.width(c: Chip) -> u16 { (std.text.char_count(c.label) + 2).to_u16() }
+
+/// A choice. The active one is filled, and in brackets so it doesn't rely on
+/// colour.
+pub fn chip(mut v: tui.View<Action>, p: Palette, c: Chip) {
+    let focused = v.is_focused(v.child_id(c.key))
+    v.button(c.key, if c.on { "[${c.label}]" } else { " ${c.label} " }, c.action.clone(),
+        padding: tui.Insets.zero(), foreground: if c.on { p.on_accent } else { p.fg }
+        background: if c.on { p.accent } else if focused { p.line } else { p.bg }, bold: c.on || focused, underline: focused)
+}
+
+/// Splits chips into rows that fit in `width`.
+pub fn chip_rows(chips: Vec<Chip>, width: u16) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    let used: u16 = 0
+    for i in 0..chips.len() {
+        let w = chips[i].width()
+        if i > start && used.to_u32() + w.to_u32() > width.to_u32() {
+            out.push((start, i))
+            start = i
+            used = 0
+        }
+        used += w
+    }
+    if start < chips.len() { out.push((start, chips.len())) }
+    out
+}
+
+pub fn label(mut v: tui.View<Action>, p: Palette, text: str) {
+    v.text(text, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH))
+}
+
+/// A labelled group of choices, on as many rows as it needs.
+pub fn chip_group(mut v: tui.View<Action>, p: Palette, name: str, chips: Vec<Chip>, width: u16) {
+    let room: u16 = if width > LABEL_WIDTH + 1 { width - LABEL_WIDTH } else { 1 }
+    for r in chip_rows(chips, room) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            label(mut v, p, if r.0 == 0 { name } else { "" })
+            for i in r.0..r.1 { chip(mut v, p, chips[i]) }
+        }
+    }
+}
+
+pub fn slider_row(mut v: tui.View<Action>, p: Palette, a: App, name: str, s: Slider) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        let focused = v.is_focused(v.child_id(name))
+        v.text(name, foreground: if focused { p.accent } else { p.muted }, background: p.bg, width: .fixed(LABEL_WIDTH)
+            bold: focused, underline: focused)
+        v.canvas(name, tag: tag_of(s), width: .Fill, height: .fixed(1), focusable: true, background: p.bg)
+        v.text(a.slider(s).1, foreground: p.fg, background: p.bg, width: .fixed(6), align: .End)
+    }
+}
+
+pub fn rule(mut v: tui.View<Action>, p: Palette) { v.divider(foreground: p.line, background: p.bg, border: .Single) }
+
+priv fn ink(c: Rgb) -> terminal.Color { terminal.Color.Rgb { r: c.r, g: c.g, b: c.b } }
+
+priv fn plain(fg: terminal.Color, bg: terminal.Color, bits: u16) -> terminal.Style {
+    terminal.Style { fg, bg, attr: terminal.Attr { bits } }
+}
+
+/// The colour a slider would give at `x`, so the track shows the choice.
+priv fn track_colour(a: App, s: Slider, x: f32) -> Rgb {
+    match s {
+        .Hue => hsv_to_rgb(Hsv { h: x * 360.0, s: 1.0, v: 1.0 }),
+        .Saturation => hsv_to_rgb(Hsv { h: a.hsv.h, s: x, v: 1.0 }),
+        .Brightness => mix(Rgb { r: 40, g: 42, b: 46 }, a.colour(), (x * 256.0).to_u32()),
+        .Speed => Rgb { r: 138, g: 141, b: 147 },
+    }
+}
+
+priv fn paint_slider(a: App, s: Slider, area: ui.tokens.Area, mut g: terminal.Grid) {
+    if area.w == 0 { return }
+    let last = area.w.to_u64() - 1
+    let knob = std.f32.round(clamp01(a.slider(s).0) * last.to_f32()).to_u64()
+    for i in 0..=last {
+        let x: f32 = if last == 0 { 0.0 } else { i.to_f32() / last.to_f32() }
+        let c = track_colour(a, s, x)
+        if i == knob { c = Rgb { r: 255, g: 255, b: 255 } }
+        let _ = terminal.put_str(mut g, area.x.to_u64() + i, area.y.to_u64(), if i == knob { "●" } else { "━" }, plain(ink(c), if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(BACKGROUND) }, 0))
+    }
+}
+
+/// The colour a cell shows. Moving effects are only hinted at.
+pub fn cell_colour(kb: Keyboard, cell: u64) -> Rgb {
+    let c = BLACK
+    if kb.mode == "perkey" {
+        if cell < kb.frame.len() { c = kb.frame[cell] }
+    } else if kb.mode == "rainbow" || kb.mode == "neon" {
+        c = hsv_to_rgb(Hsv { h: (cell / KEY_ROWS).to_f32() * 17.0, s: 1.0, v: 1.0 })
+    } else if uses_colour(kb.mode) {
+        c = kb.color
+    }
+    // Dim it like the keyboard, but keep the keys visible.
+    let off = Rgb { r: 32, g: 34, b: 38 }
+    if kb.mode == "off" { return off }
+    mix(off, c, 40 + kb.brightness.to_u32() * 216 / 255)
+}
+
+/// Rows for each key: two when the window is tall enough.
+pub fn key_height(a: App) -> u64 { if a.rows >= 36 { 2 } else { 1 } }
+
+/// The scale a drawing of this width was made with.
+pub fn scale_of(width: u16) -> u64 { if width == 0 { 0 } else { (width.to_u64() - 1) / 19 } }
+
+priv fn paint_keys(a: App, area: ui.tokens.Area, top: i64, mut g: terminal.Grid) {
+    let .Some(kb) = a.kb else { return }
+    let scale = scale_of(area.w)
+    if scale < 3 { return }
+    let height = key_height(a)
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    let empty = if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(BACKGROUND) }
+    for s in key_spots(a.keymap, scale) {
+        // A key the keymap doesn't have is only an outline of itself.
+        let c = Rgb { r: 28, g: 30, b: 33 }
+        let picked = false
+        if s.cell is .Some(cell) {
+            c = cell_colour(kb, cell)
+            // Rows that touch are told apart by their shade.
+            if height == 1 && s.row % 2 == 1 { c = mix(c, BLACK, 40) }
+            picked = a.key_selected(cell)
+        }
+        let face = c
+        if picked { face = if contrast(c, white) > 1.6 { white } else { BLACK } }
+        let text = if contrast(face, BLACK) > 6.0 { BLACK } else { white }
+        if s.cell.is_none() { text = Rgb { r: 90, g: 92, b: 97 } }
+        let wide = s.w >= 5
+        let label = if picked && wide && !s.label.is_empty() { "●${s.label}" } else if picked && s.label.is_empty() { "●" } else { s.label.clone() }
+        if std.text.char_count(label) > s.w { label = if std.text.char_count(s.label) <= s.w { s.label.clone() } else { s.short.clone() } }
+        let left = (s.w - std.num.min(s.w, std.text.char_count(label))) / 2
+        let lines = s.rows * height
+        for n in 0..lines {
+            let y = top + (s.row * height + n).to_i64()
+            if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+            // Half a row of space below each key, if it is two rows high.
+            let half = height == 2 && n + 1 == lines
+            let style = if half { plain(ink(if picked { face } else { c }), empty, 0) } else { plain(ink(text), ink(face), if picked { ui.tokens.ATTR_BOLD } else { 0 }) }
+            for i in 0..s.w { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + i, y.to_u64(), if half { "▀" } else { " " }, style) }
+            if n == 0 { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + left, y.to_u64(), label, style) }
+        }
+    }
+}
+
+/// Draws the sliders, the keyboard and the logo into the places the layout gave them.
+pub fn paint(a: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid) {
+    tui.paint_each_canvas(d, l, mut g) { slot, area, mut g =>
+        if slot.tag == TAG_KEYS {
+            let top = area.y.to_i64()
+            if tui.canvas_origin(d, l, slot.id) is .Some(at) { top = at.1 }
+            paint_keys(a, area, top, mut g)
+        } else if slot.tag == TAG_LOGO {
+            paint_logo(accent_of(a.prefs.theme, a.kb), area, mut g)
+        } else if slider_of(slot.tag) is .Some(s) {
+            paint_slider(a, s, area, mut g)
+        }
+    }
+}

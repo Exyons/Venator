@@ -545,7 +545,13 @@ docs/            sysfs.md, INSTALL.md, MODELS.md
 
 Planned / wanted — contributions very welcome:
 
-1. **Hosted documentation wiki** — move the deep docs to a browsable web
+1. **New terminal UI in Blood** — faster, and built around changing colours.
+2. **Fan control** — automatic, maximum, or a speed for each fan.
+3. **Keyboard extras** — the 30‑second backlight timeout and the heartbeat
+   effect.
+4. **To investigate** — discrete‑GPU‑only mode, Windows key lock and CoolBoost.
+   Acer's app has them; support on the PH16‑71 isn't confirmed yet.
+5. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.

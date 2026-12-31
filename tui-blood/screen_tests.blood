@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+priv fn show(mut t: tui.TestApp<Action>, a: App) {
+    let _ = t.rt.render_with_canvas(t.now_ns, { mut v => draw(a, mut v) }, { d, l, mut g => paint(a, d, l, mut g) })
+}
+
+priv fn screen_of(a: App, cols: u16, rows: u16) -> tui.TestApp<Action> {
+    let t = tui.TestApp.new<Action>(cols, rows)
+    show(mut t, a)
+    t
+}
+
+/// Column and row of a text on screen.
+priv fn find(t: tui.TestApp<Action>, text: str) -> Option<(u16, u16)> {
+    let y: u64 = 0
+    for line in t.text().lines() {
+        let found: Option<u64> = try line.find(text)
+        if found is .Some(at) { return .Some((std.text.char_count(line[..at]).to_u16(), y.to_u16())) }
+        y += 1
+    }
+    .None
+}
+
+priv fn mouse(kind: u8, col: u16, row: u16) -> terminal.Event {
+    terminal.Event.Mouse { kind, button: 0, col: col.to_u32(), row: row.to_u32(), mods: 0 }
+}
+
+priv fn key(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+test "Lights fits every size" {
+    provide { std.sys.Host } {
+    let sizes: Vec<(u16, u16)> = [(60, 20), (80, 40), (120, 40), (200, 50)]
+    for size in sizes {
+        let a = ready()
+        a.resize(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        for text in ["Eco", "Quiet", "Balanced", "Performance", "Turbo", "#c800ff", "hue", "Keyboard", "Lightbar", "Both", "middle", "breathing", "System"] {
+            if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
+            assert t.contains(text)
+        }
+        let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+        for i in issues { std.sys.Stdio.eprintln(i.message) }
+        assert issues.is_empty()
+    }
+    }
+}
+
+test "too small" {
+    let a = ready()
+    a.resize(59, 19)
+    assert screen_of(a, 59, 19).contains("larger window")
+    a.resize(1, 1)
+    let _ = screen_of(a, 1, 1)
+}
+
+test "no driver" {
+    let s = machine()
+    s.keyboard = .None
+    s.lightbar = .None
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    let t = screen_of(a, 80, 40)
+    assert t.contains("modprobe venator")
+    assert t.contains("Balanced")
+}
+
+test "only what the machine has" {
+    let s = machine()
+    s.profiles = ["quiet", "balanced"]
+    s.lightbar = .None
+    s.keyboard = board("rainbow", "#00ff00")
+    let a = App.new(s, Prefs.defaults(), Keymap { cells: [] })
+    a.resize(80, 40)
+    let t = screen_of(a, 80, 40)
+    assert !t.contains("Turbo") && !t.contains("Lightbar") && !t.contains("Both")
+    // This driver has no speed or direction.
+    assert !t.contains("speed") && !t.contains("clockwise")
+}
+
+test "speed and direction appear for a rainbow" {
+    let a = ready()
+    assert !screen_of(a, 80, 40).contains("speed")
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    let t = screen_of(a, 80, 40)
+    assert t.contains("speed") && t.contains("clockwise")
+}
+
+test "clicking Turbo" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let .Some(at) = find(t, "Turbo") else { fail std.NotFound {} }
+    assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.Power { name: "performance" })
+}
+
+test "dragging the hue slider, even past its end" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let .Some(at) = find(t, "hue") else { fail std.NotFound {} }
+    let press = action_for(mouse(terminal.MOUSE_PRESS, 40, at.1), a, mut t.rt)
+    assert press is .Some(.SetSlider { slider: .Hue, .. })
+    let _ = a.act(press ?? Action.Release, 0)
+    // The mouse leaves the slider, but keeps moving it.
+    let far = action_for(mouse(terminal.MOUSE_DRAG, 79, at.1 + 5), a, mut t.rt)
+    assert far == .Some(Action.SetSlider { slider: .Hue, at: 1.0 })
+    let left = action_for(mouse(terminal.MOUSE_DRAG, 0, at.1), a, mut t.rt)
+    assert left == .Some(Action.SetSlider { slider: .Hue, at: 0.0 })
+    assert action_for(mouse(terminal.MOUSE_RELEASE, 0, at.1), a, mut t.rt) == .Some(Action.Release)
+}
+
+test "a drag that arrives as terminal bytes" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let .Some(at) = find(t, "saturation") else { fail std.NotFound {} }
+    let bytes = "\u{1b}[<0;50;${at.1 + 1}M"
+    let events = t.feed_bytes(bytes)
+    assert events.len() == 1
+    assert action_for(events[0], a, mut t.rt) is .Some(.SetSlider { slider: .Saturation, .. })
+}
+
+test "wheel never changes values" {
+    let a = ready()
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    a.resize(60, 20)
+    let t = screen_of(a, 60, 20)
+    for y in 0..20 {
+        for x in 0..60 {
+            for kind in [terminal.MOUSE_SCROLL_UP, terminal.MOUSE_SCROLL_DOWN] {
+                let got = action_for(mouse(kind, x.to_u16(), y.to_u16()), a, mut t.rt)
+                assert got.is_none() || got is .Some(.Scroll { .. })
+            }
+        }
+    }
+}
+
+/// Every key of the laptop, in the layout's own names.
+priv fn full_keymap() -> Keymap {
+    let cells: Vec<(str, u64)> = []
+    let n: u64 = 0
+    for k in MAIN_KEYS {
+        if k.1 != "Minus" { cells.push((k.1.clone(), n)) }
+        n += 1
+        if n == MINUS_CELL { n += 1 }
+    }
+    for k in PAD_KEYS {
+        cells.push((k.2.clone(), n))
+        n += 1
+        if n == MINUS_CELL { n += 1 }
+    }
+    Keymap { cells: move cells }
+}
+
+priv fn at_keyboard(cols: u16, rows: u16) -> App {
+    let a = App.new(machine(), Prefs.defaults(), full_keymap())
+    a.resize(cols, rows)
+    let _ = a.act(.Go { screen: .Keyboard }, 0)
+    a
+}
+
+priv fn cell_of(m: Keymap, name: str) -> u64 {
+    for k in m.cells { if k.0 == name { return k.1 } }
+    999
+}
+
+test "the keyboard is only on its own screen" {
+    let a = at_keyboard(80, 40)
+    let t = screen_of(a, 80, 40)
+    for text in ["Esc", "F1", "Tab", " Q ", "Caps", "Shift", "Win", "Enter", "7", "hue", "whole keyboard"] { assert t.contains(text) }
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    let front = screen_of(a, 80, 40)
+    assert !front.contains("Esc") && !front.contains("Caps")
+}
+
+test "Keyboard fits every size" {
+    provide { std.sys.Host } {
+        let sizes: Vec<(u16, u16)> = [(60, 20), (80, 24), (80, 40), (100, 30), (120, 40), (200, 50)]
+        for size in sizes {
+            let a = at_keyboard(size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            assert t.contains("Q") && t.contains("System")
+            let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+            for i in issues { std.sys.Stdio.eprintln(i.message) }
+            assert issues.is_empty()
+        }
+    }
+}
+
+test "every key can be clicked, at every size" {
+    let sizes: Vec<(u16, u16)> = [(60, 40), (80, 24), (80, 40), (120, 40)]
+    for size in sizes {
+        let a = at_keyboard(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        let found: Vec<u64> = []
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                if action_for(mouse(terminal.MOUSE_PRESS, x, y), a, mut t.rt) is .Some(.ToggleKey { cell }) {
+                    if !found.contains(cell) { found.push(cell) }
+                }
+            }
+        }
+        // All of them, and the minus key that isn't in the keymap.
+        assert found.len() == a.keymap.cells.len() + 1
+        assert found.contains(MINUS_CELL)
+    }
+}
+
+test "keys sit where they are on the laptop" {
+    let a = at_keyboard(80, 24)
+    let t = screen_of(a, 80, 24)
+    let .Some(q) = find(t, " Q ") else { fail std.NotFound {} }
+    let press = action_for(mouse(terminal.MOUSE_PRESS, q.0 + 1, q.1), a, mut t.rt)
+    assert press == .Some(Action.ToggleKey { cell: cell_of(a.keymap, "Q") })
+    // W is right of Q, A below it.
+    assert action_for(mouse(terminal.MOUSE_PRESS, q.0 + 5, q.1), a, mut t.rt) == .Some(Action.ToggleKey { cell: cell_of(a.keymap, "W") })
+    assert action_for(mouse(terminal.MOUSE_PRESS, q.0 + 2, q.1 + 1), a, mut t.rt) == .Some(Action.ToggleKey { cell: cell_of(a.keymap, "A") })
+    let _ = a.act(press ?? Action.Release, 0)
+    assert action_for(mouse(terminal.MOUSE_DRAG, q.0 + 5, q.1), a, mut t.rt) == .Some(Action.DragKey { cell: cell_of(a.keymap, "W") })
+}
+
+test "keys with other names are still shown" {
+    let map = full_keymap()
+    map.cells.push(("Macro9", 127))
+    let a = App.new(machine(), Prefs.defaults(), map)
+    a.resize(80, 40)
+    let _ = a.act(.Go { screen: .Keyboard }, 0)
+    let t = screen_of(a, 80, 40)
+    let .Some(at) = find(t, "Mac") else { fail std.NotFound {} }
+    assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.ToggleKey { cell: 127 })
+}
+
+test "what is being changed is written out and marked" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    assert t.contains("[Keyboard]") && t.contains("of the keyboard") && t.contains("▶ keyboard")
+    let _ = a.act(.PickTarget { target: Target.Zone { index: 1 } }, 0)
+    show(mut t, a)
+    assert t.contains("[Lightbar]") && t.contains("of the middle zone")
+    assert t.contains("▶ middle") && !t.contains("▶ left") && !t.contains("▶ right") && !t.contains("▶ keyboard")
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+    show(mut t, a)
+    assert t.contains("of the whole lightbar")
+    assert t.contains("▶ left") && t.contains("▶ middle") && t.contains("▶ right")
+    let _ = a.act(.ToggleBoth, 0)
+    show(mut t, a)
+    assert t.contains("[Both]") && t.contains("▶ keyboard") && t.contains("▶ left")
+}
+
+test "a zone can be clicked anywhere on its block" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let hits: Vec<u64> = [0, 0, 0]
+    for y in 0..40 {
+        for x in 0..80 {
+            if action_for(mouse(terminal.MOUSE_PRESS, x.to_u16(), y.to_u16()), a, mut t.rt) is .Some(.PickTarget { target: .Zone { index } }) { hits[index] += 1 }
+        }
+    }
+    for n in hits { assert n >= 18 }
+}
+
+test "the logo is there when there is room" {
+    let a = ready()
+    assert screen_of(a, 80, 40).contains("▀")
+    a.resize(60, 20)
+    let small = screen_of(a, 60, 20)
+    assert small.contains("VENATOR") && !small.contains("▀")
+}
+
+test "keyboard shortcuts" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    assert action_for(key('4'), a, mut t.rt) == .Some(Action.Go { screen: .Power })
+    assert action_for(key('q'), a, mut t.rt) == .Some(Action.Quit)
+    assert action_for(key(terminal.KEY_ESCAPE), a, mut t.rt) == .Some(Action.Quit)
+    assert action_for(key('t'), a, mut t.rt) == .Some(Action.CycleTheme)
+    assert action_for(key('?'), a, mut t.rt) == .Some(Action.Help)
+    assert action_for(key('#'), a, mut t.rt) == .Some(Action.StartHex)
+    // While typing, letters are text and Escape only cancels.
+    assert action_for(key('k'), a, mut t.rt) == .None
+    let _ = a.act(.StartHex, 0)
+    show(mut t, a)
+    assert action_for(key('3'), a, mut t.rt) == .Some(Action.Type { code: '3' })
+    assert action_for(key('q'), a, mut t.rt) == .Some(Action.Type { code: 'q' })
+    assert action_for(key(terminal.KEY_ESCAPE), a, mut t.rt) == .Some(Action.Cancel)
+}
+
+test "everything can be reached with the arrow keys" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let adjusted: u64 = 0
+    let pressed: u64 = 0
+    for _ in 0..60 {
+        let _ = action_for(key(terminal.KEY_DOWN), a, mut t.rt)
+        show(mut t, a)
+        if action_for(key(terminal.KEY_RIGHT), a, mut t.rt) is .Some(.Adjust { .. }) { adjusted += 1 }
+        show(mut t, a)
+        if action_for(key(terminal.KEY_ENTER), a, mut t.rt).is_some() { pressed += 1 }
+    }
+    assert adjusted >= 3
+    assert pressed >= 10
+}
+
+test "p goes to the power row" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let _ = action_for(key('p'), a, mut t.rt)
+    show(mut t, a)
+    assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) is .Some(.Power { .. })
+}
+
+test "text from outside can't control the terminal" {
+    let a = ready()
+    let _ = a.receive(done(.Some("bad \u{1b}[2J thing")))
+    let t = screen_of(a, 80, 40)
+    assert t.contains("bad")
+    assert !t.ansi_str().contains("\u{1b}[2J thing")
+}
+
+test "the help window opens and closes" {
+    let a = ready()
+    let _ = a.act(.Help, 0)
+    let t = screen_of(a, 60, 20)
+    a.resize(60, 20)
+    show(mut t, a)
+    assert t.contains("change both")
+    assert action_for(key('x'), a, mut t.rt) == .Some(Action.Help)
+}
+
+test "Enter right after opening doesn't change the power mode" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    start_focus(mut t.rt)
+    show(mut t, a)
+    assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) == .None
+    assert action_for(key(terminal.KEY_RIGHT), a, mut t.rt) == .Some(Action.Adjust { slider: .Hue, by: 1 })
+}

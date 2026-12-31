@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+priv fn board(mode: str, color: str) -> Option<Keyboard> {
+    .Some(Keyboard { mode: mode.clone(), color: rgb(color), brightness: 200, speed: .None, direction: .None, modes: [], frame: [] })
+}
+
+priv fn accent_raw(kind: ThemeKind, kb: Option<Keyboard>) -> u32 { palette(kind, kb).accent.raw() }
+
+test "accent follows the keyboard, else Predator red" {
+    let red = ui.tokens.PackedColor.rgb(255, 59, 59).raw()
+    assert accent_raw(.Keyboard, board("static", "#00ff80")) == ui.tokens.PackedColor.rgb(0, 255, 128).raw()
+    assert accent_raw(.Keyboard, board("breathing", "#00ff80")) == ui.tokens.PackedColor.rgb(0, 255, 128).raw()
+    assert accent_raw(.Keyboard, .None) == red
+    for mode in ["off", "perkey", "rainbow", "neon"] {
+        assert accent_raw(.Keyboard, board(mode, "#00ff80")) == red
+    }
+    assert accent_raw(.Red, board("static", "#00ff80")) == red
+}
+
+test "terminal theme uses the terminal's own colours" {
+    let p = palette(.Terminal, board("static", "#00ff80"))
+    assert p.bg.is_default()
+    assert p.fg.is_default()
+    assert p.accent.raw() == ui.tokens.PackedColor.ansi(9).raw()
+}
+
+test "prefs are remembered" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = paths_in(tmp.path())
+        // The folder doesn't exist yet on a new install.
+        save_prefs(p, Prefs { theme: .Red, recent: [rgb("#c800ff"), rgb("#00ff80")], timeout: 30 })?
+        let back = load_prefs(p)
+        assert back.theme == .Red
+        assert back.recent == [rgb("#c800ff"), rgb("#00ff80")]
+        assert back.timeout == 30
+    }
+}
+
+test "damaged prefs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = paths_in(tmp.path())
+        assert load_prefs(p) == Prefs.defaults()
+        let junk: Vec<str> = ["", "{", "{\"theme\": 7}", "[]", "{\"timeout\": 9999}", "{\"timeout\": -1}", "{\"recent\": 3}"]
+        for text in junk {
+            put(tmp.path(), "config/tui.json", text)?
+            assert load_prefs(p) == Prefs.defaults()
+        }
+        let binary: Vec<u8> = [0, 255, 254, 1]
+        std.sys.Fs.write(std.path.join(p.config, "tui.json"), binary)?
+        assert load_prefs(p) == Prefs.defaults()
+    }
+}
+
+test "one bad recent colour is skipped" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        put(tmp.path(), "config/tui.json", "{\"theme\":\"terminal\",\"recent\":[\"#c800ff\",\"purple\",\"#00ff80\"],\"timeout\":10}")?
+        let back = load_prefs(paths_in(tmp.path()))
+        assert back.theme == .Terminal
+        assert back.recent == [rgb("#c800ff"), rgb("#00ff80")]
+    }
+}
+
+test "recent keeps six, newest first, no repeats" {
+    let p = Prefs.defaults()
+    for text in ["#000001", "#000002", "#000003", "#000004", "#000005", "#000006", "#000007", "#000003"] {
+        p.remember(rgb(text))
+    }
+    assert p.recent.len() == 6
+    assert p.recent[0].hex() == "#000003"
+    assert p.recent[1].hex() == "#000007"
+    assert p.recent[5].hex() == "#000002"
+}
