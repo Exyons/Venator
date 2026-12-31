@@ -55,8 +55,24 @@ test "too small" {
     let _ = screen_of(a, 1, 1)
 }
 
+test "a laptop with only some of the parts isn't told to load the driver" {
+    let state = machine()
+    state.keyboard = .None
+    let a = App.new(state, Prefs.defaults(), small_keymap())
+    a.screen = .Keyboard
+    a.resize(80, 24)
+    let t = screen_of(a, 80, 24)
+    assert !t.contains("modprobe") && t.contains("no keyboard it can control")
+    state.lightbar = .None
+    let b = App.new(state, Prefs.defaults(), small_keymap())
+    b.resize(60, 20)
+    let u = screen_of(b, 60, 20)
+    assert !u.contains("modprobe") && u.contains("no lights it can control")
+}
+
 test "no driver" {
     let s = machine()
+    s.driver = false
     s.keyboard = .None
     s.lightbar = .None
     let a = App.new(s, Prefs.defaults(), small_keymap())
@@ -298,6 +314,64 @@ test "everything can be reached with the arrow keys" {
     // The colours and the brightness.
     assert adjusted >= 2
     assert pressed >= 10
+}
+
+/// Where the first button that does this kind of thing is.
+priv fn button_at(t: tui.TestApp<Action>, wanted: Action -> bool) -> Option<(u16, u16)> {
+    for i in 0..t.rt.view.decl.len() {
+        let m = t.rt.view.decl.msg_idx[i]
+        if m < 0 { continue }
+        if t.rt.msg_at(m.to_u32()) is .Some(action) {
+            if wanted(action) { return .Some((t.rt.laid.rect[i].x, t.rt.laid.rect[i].y)) }
+        }
+    }
+    .None
+}
+
+/// What the right arrow does after a click there.
+priv fn arrow_after(at: Option<(u16, u16)>, a: App, mut t: tui.TestApp<Action>) -> Option<Action> {
+    let .Some(spot) = at else { return .None }
+    let _ = action_for(mouse(terminal.MOUSE_PRESS, spot.0, spot.1), a, mut t.rt)
+    let _ = action_for(mouse(terminal.MOUSE_RELEASE, spot.0, spot.1), a, mut t.rt)
+    show(mut t, a)
+    action_for(key(terminal.KEY_RIGHT), a, mut t.rt)
+}
+
+test "after a click the arrow keys change the colour" {
+    let hue: Option<Action> = .Some(.Adjust { slider: .Hue, by: 1 })
+    for screen in [Screen.Lights, Screen.Keyboard] {
+        let a = at_keyboard(100, 40)
+        a.screen = screen
+        a.prefs.recent = [rgb("#123456")]
+        let t = screen_of(a, 100, 40)
+        let swatch_at = button_at(t, { action => action is .Hex { .. } })
+        let .Some(spot) = swatch_at else { fail std.NotFound {} }
+        assert action_for(mouse(terminal.MOUSE_PRESS, spot.0, spot.1), a, mut t.rt) is .Some(.Hex { .. })
+        let _ = action_for(mouse(terminal.MOUSE_RELEASE, spot.0, spot.1), a, mut t.rt)
+        assert arrow_after(swatch_at, a, mut t) == hue
+        // A key or the picture, then an effect or a button, then nothing.
+        assert arrow_after(.Some((20, 12)), a, mut t) == hue
+        assert arrow_after(button_at(t, { action => action is .PickTarget { .. } }), a, mut t) == hue
+        assert arrow_after(.Some((0, 38)), a, mut t) == hue
+        // Another slider keeps them.
+        let .Some(label) = find(t, "Brightness") else { fail std.NotFound {} }
+        assert arrow_after(.Some((label.0 + 30, label.1)), a, mut t) == .Some(Action.Adjust { slider: .Brightness, by: 1 })
+        assert arrow_after(swatch_at, a, mut t) == hue
+    }
+}
+
+test "after typing a colour the arrow keys change it" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let seen = Seen.nothing()
+    settle_focus(a, mut t.rt, mut seen)
+    for action in [Action.StartHex, Action.Type { code: 'f' }, Action.Cancel] {
+        let _ = a.act(action, 0)
+        show(mut t, a)
+        settle_focus(a, mut t.rt, mut seen)
+    }
+    show(mut t, a)
+    assert action_for(key(terminal.KEY_RIGHT), a, mut t.rt) == .Some(Action.Adjust { slider: .Hue, by: 1 })
 }
 
 test "p goes to the power row" {

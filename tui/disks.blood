@@ -66,15 +66,18 @@ pub fn Disk.verdict(d: Disk) -> (Verdict, str) {
     (.Good, "Healthy. It reports no problems.")
 }
 
+/// How many units, to the nearest. Adding half a unit first could overflow.
+priv fn rounded(bytes: u64, unit: u64) -> u64 { bytes / unit + (if bytes % unit >= unit / 2 { 1 } else { 0 }) }
+
 /// A number of bytes in the units that are printed on disks.
 pub fn human(bytes: u64) -> str {
     let units: [(u64, str); 3] = [(1_000_000_000_000, "TB"), (1_000_000_000, "GB"), (1_000_000, "MB")]
     for u in units {
         // Rounded, 999.96 million are a thousand million.
-        let tenths = (bytes + u.0 / 20) / (u.0 / 10)
+        let tenths = rounded(bytes, u.0 / 10)
         if tenths < 10 && u.0 != 1_000_000 { continue }
         if tenths < 1000 && u.0 != 1_000_000 { return "${tenths / 10}.${tenths % 10} ${u.1}" }
-        return "${(bytes + u.0 / 2) / u.0} ${u.1}"
+        return "${rounded(bytes, u.0)} ${u.1}"
     }
     ""
 }

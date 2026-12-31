@@ -56,6 +56,8 @@ pub struct Battery {
 
 @derive(Eq)
 pub struct State {
+    /// The Venator driver is loaded, whatever parts it found.
+    pub driver: bool
     pub keyboard: Option<Keyboard>
     pub lightbar: Option<Lightbar>
     pub battery: Battery
@@ -315,16 +317,38 @@ priv fn read_temp(dir: str, name: str) -> Option<i32> needs { std.sys.Fs } {
     .Some((n / 1000).to_i32())
 }
 
-/// The background process may also be the keyboard timeout, which is harmless.
-priv fn animation_running(p: Paths) -> bool needs { std.sys.Fs } {
-    let .Some(pid) = read_line(p.cache, "background.pid") else { return false }
+/// What `venator` runs in the background for the keyboard.
+@derive(Copy, Eq)
+enum Worker { None, Timeout, Animation }
+
+priv fn find_worker(p: Paths) -> Worker needs { std.sys.Fs } {
+    let .Some(pid) = read_line(p.cache, "background.pid") else { return .None }
     let n: Option<u64> = try std.text.parse_u64(pid)
-    let .Some(number) = n else { return false }
+    let .Some(number) = n else { return .None }
     let args = try std.sys.Fs.read(std.path.join(p.proc, "$number/cmdline"))
     match args {
-        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()).contains("--anim"),
-        .Err(_) => false,
+        .Ok(bytes) => {
+            let line = std.text.from_utf8_lossy(bytes.view_of())
+            if line.contains("--anim") { .Animation } else if line.contains("--keepalive") { .Timeout } else { .None }
+        },
+        .Err(_) => .None,
     }
+}
+
+priv fn parse_mode(text: str) -> str fails { std.json.Bad } { std.json.Cursor.new(text).str_or("mode", "")? }
+
+/// The timeout darkens the keyboard by changing its mode to "off", and the
+/// next key press brings the saved mode back. That one is given here, because
+/// a change starts from it: from "off", painted keys would be lost.
+priv fn awake(p: Paths, move kb: Keyboard, worker: Worker) -> Keyboard needs { std.sys.Fs } {
+    if kb.mode != "off" || worker == .None { return kb }
+    let mode = "perkey"
+    if worker == .Timeout {
+        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(p.config, "profiles/default.json"))
+        mode = parse_mode(text ?? "") ?? ""
+    }
+    if kb.modes.contains(mode) { kb.mode = move mode }
+    kb
 }
 
 /// The modes that are kind enough to the battery.
@@ -405,8 +429,12 @@ priv fn read_with(p: Paths, last: Option<State>, read_profile: bool, full: bool)
     let overdrive: Option<bool> = .None
     if last is .Some(old) { overdrive = old.overdrive }
     if full { overdrive = asked_flag(std.path.join(class, "gaming0"), "lcd_overdrive", overdrive) }
+    let worker = find_worker(p)
+    let keyboard: Option<Keyboard> = .None
+    if read_keyboard(class) is .Some(kb) { keyboard = .Some(awake(p, kb.clone(), worker)) }
     State {
-        keyboard: read_keyboard(class)
+        driver: std.sys.Fs.exists(class) ?? false
+        keyboard: move keyboard
         lightbar: read_lightbar(class)
         battery: read_battery(class, supplies, supply_names, last, full)
         profile: move profile
@@ -416,7 +444,7 @@ priv fn read_with(p: Paths, last: Option<State>, read_profile: bool, full: bool)
         temps: move temps
         overdrive
         boot_logo: if !full && last is .Some(old) { old.boot_logo } else { std.sys.Fs.exists(std.path.join(p.sys, "firmware/dmi/entries/172-0")) ?? false }
-        animation: animation_running(p)
+        animation: worker == .Animation
         policy: read_policy(p)
         managers: if !full && last is .Some(old) { old.managers.clone() } else { read_managers(p) }
     }

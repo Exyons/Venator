@@ -69,6 +69,8 @@ test "a worn or failing disk says so" {
 test "sizes in words" {
     assert human(1024209543168) == "1.0 TB" && human(90620515840000) == "90.6 TB" && human(240106985984000) == "240 TB"
     assert human(483679731712) == "484 GB" && human(1607450624) == "1.6 GB" && human(0) == "0 MB" && human(999_960_000) == "1.0 GB"
+    // What a faulty drive could report must not stop the program.
+    assert human(18_446_744_073_709_551_615) == "18446744 TB"
 }
 
 test "Disk fits every size" {

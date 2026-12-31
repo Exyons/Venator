@@ -61,11 +61,12 @@ priv fn open_folder(p: Paths) needs { std.sys.Fs, std.sys.Process } {
 /// Runs a `venator` command in the terminal, where it can ask for a password.
 /// True if it worked.
 priv fn hand_over(cli: str, args: Vec<str>, root: bool) -> bool needs { std.sys.Process, std.sys.ProcSys } {
-    // Ctrl-C is for the command. `env` undoes that for the command itself.
+    // Ctrl-C is for the command. `env` undoes that, and what
+    // `outlive_window` does, for the command itself.
     let before = std.sys.ProcSys.signal(std.os.SIGINT, std.sys.SIG_IGN)
     let script = "trap : INT; echo; echo 'This changes the system, so it needs your password.'; \"$$@\"; done=$$?; echo; printf 'Press Enter to go back to Venator. '; read -r _; exit $$done"
     let argv: Vec<std.bytes.Bytes> = []
-    let words: Vec<str> = ["env", "--default-signal=INT", "sh", "-c", script, "sh"]
+    let words: Vec<str> = ["env", "--default-signal=INT,HUP", "sh", "-c", script, "sh"]
     if root { words.push("sudo") }
     words.push(cli.clone())
     for part in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
@@ -108,7 +109,7 @@ priv fn earliest(a: u64, b: u64) -> u64 { if a == 0 { b } else if b == 0 { a } e
 
 /// Runs the interface. Returns the exit status.
 pub fn run(p: Paths) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
             terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
     let first = read_state(p)
     let app = App.new(first, load_prefs(p), load_keymap(p))
@@ -203,6 +204,41 @@ pub fn run(p: Paths) -> u8
     status
 }
 
+/// Without this, closing the window would end the program before it has saved.
+/// It still ends, because the terminal is gone.
+priv fn outlive_window() needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.signal(std.os.SIGHUP, std.sys.SIG_IGN) }
+
+/// Saves what was just changed when the terminal is gone.
+priv fn save_rest(
+    mut app: App,
+    now: u64,
+    inbox: std.sync.Channel<Event>,
+    chores: std.sync.Channel<Chore>,
+    kb_live: std.sync.Channel<Live<KbLive>>,
+    bar_live: std.sync.Channel<Live<BarLive>>,
+) needs { std.sys.Clock } {
+    let todo = app.act(.Quit, now)
+    let until = std.sys.Clock.now() + QUIT_LIMIT_NS
+    while true {
+        for e in todo {
+            match e {
+                .LiveKeyboard { live } => { let _ = kb_live.try_send(live.clone()) },
+                .LiveLightbar { live } => { let _ = bar_live.try_send(live.clone()) },
+                .Run { job } => { let _ = chores.try_send(Chore.Command { job: job.clone() }) },
+                .SavePrefs => { let _ = chores.try_send(Chore.Prefs { prefs: app.prefs.clone() }) },
+                .Quit => return,
+                _ => (),
+            }
+        }
+        let at = std.sys.Clock.now()
+        if at >= until { return }
+        match move inbox.recv_timeout(until - at) {
+            .Ok(event) => todo = app.receive(event).1,
+            .Err(_) => return,
+        }
+    }
+}
+
 /// Draws and handles input until the user quits.
 priv fn interface(
     mut app: App,
@@ -213,10 +249,11 @@ priv fn interface(
     chores: std.sync.Channel<Chore>,
     kb_live: std.sync.Channel<Live<KbLive>>,
     bar_live: std.sync.Channel<Live<BarLive>>,
-) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let config = tui.RunConfig { title: "Venator" }
     let rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let h = tui.open_host(config)
+    outlive_window()
     if !h.is_tty() {
         let _ = terminal.Host.close(move h)
         std.sys.Stdio.eprintln("venator: the interface needs a terminal")
@@ -341,6 +378,7 @@ priv fn interface(
                     let _ = ask.try_send(.Hardware)
                     // Nothing of the old screen is left, so start over.
                     h = tui.open_host(config)
+                    outlive_window()
                     rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
                     let ws = h.size()
                     if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
@@ -355,7 +393,9 @@ priv fn interface(
         if give_up != 0 && at >= give_up { quit = true }
     }
     if sent != Sent.nothing() { let _ = h.write(std.bytes.of_str(forget_pictures())) }
+    let ended = h.now()
     let _ = terminal.Host.close(move h)
+    if !app.quitting { save_rest(mut app, ended, inbox, chores, kb_live, bar_live) }
     status
 }
 

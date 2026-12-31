@@ -250,7 +250,13 @@ pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: 
     }
 }
 
-priv fn no_driver(mut v: tui.View<Action>, p: Palette) {
+/// `what` is missing: the driver isn't loaded, or doesn't know this laptop's.
+priv fn missing(a: App, what: str, mut v: tui.View<Action>, p: Palette) {
+    if a.hw.driver {
+        v.text("Venator found no $what it can control.", foreground: p.fg, background: p.bg, bold: true)
+        v.text("Its driver is loaded, but may not know this model.", foreground: p.muted, background: p.bg)
+        return
+    }
     v.text("The Venator driver isn't loaded.", foreground: p.fg, background: p.bg, bold: true)
     v.text("Load it with: sudo modprobe venator", foreground: p.fg, background: p.bg)
     v.text("If that fails, install it again with: sudo ./install.sh", foreground: p.muted, background: p.bg)
@@ -274,7 +280,7 @@ priv fn target_chips(a: App) -> Vec<Chip> {
 pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
     let side = tui.Insets.x(margin(a).to_u8())
     if a.kb.is_none() && a.bar.is_none() {
-        v.col(width: .Fill, height: .Hug, padding: side) { mut v => no_driver(mut v, p) }
+        v.col(width: .Fill, height: .Hug, padding: side) { mut v => missing(a, "lights", mut v, p) }
         return
     }
     let width = content_width(a)
@@ -311,7 +317,7 @@ pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
     let side = margin(a)
     let inset = tui.Insets.x(side.to_u8())
     if a.kb.is_none() {
-        v.col(width: .Fill, height: .Hug, padding: inset) { mut v => no_driver(mut v, p) }
+        v.col(width: .Fill, height: .Hug, padding: inset) { mut v => missing(a, "keyboard", mut v, p) }
         return
     }
     let width = content_width(a)

@@ -165,6 +165,33 @@ test "a running animation is noticed, a keepalive is not" {
     }
 }
 
+priv fn read_mode(p: Paths) -> str needs { std.sys.Fs } { if read_state(p).keyboard is .Some(kb) { kb.mode.clone() } else { "none" } }
+
+test "a keyboard darkened by its timeout is not off" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let p = fake_sys(root)?
+        put(root, "sys/class/venator/keyboard0/mode", "off\n")?
+        put(root, "config/profiles/default.json", "{\"mode\": \"perkey\", \"timeout\": 5}")?
+        // Nothing would light it again, so somebody switched it off.
+        assert read_mode(p) == "off"
+        put(root, "cache/background.pid", "4242")?
+        // That process is gone.
+        assert read_mode(p) == "off"
+        put(root, "proc/4242/cmdline", "python3\0/usr/local/bin/venator\0_run-loop\0--keepalive\0--timeout\05\0")?
+        assert read_mode(p) == "perkey"
+        for bad in ["{\"mode\": \"disco\"}", "{\"mode\": 7}", "{", ""] {
+            put(root, "config/profiles/default.json", bad)?
+            assert read_mode(p) == "off"
+        }
+        put(root, "proc/4242/cmdline", "python3\0/usr/local/bin/venator\0_run-loop\0--anim\0fire\0")?
+        // Animations are painted key by key.
+        assert read_mode(p) == "perkey"
+    }
+}
+
 test "a quick reading skips the slow firmware values" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

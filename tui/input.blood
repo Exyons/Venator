@@ -173,6 +173,11 @@ pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
         let _ = focus_action(Action.Go { screen: .Battery }, mut rt)
         return
     }
+    focus_colour(mut rt)
+}
+
+/// Lets the arrow keys change the colour, if the screen has one.
+priv fn focus_colour(mut rt: tui.Runtime<Action>) {
     for slot in rt.view.decl.canvases {
         if bare(slot.tag) == TAG_HUE {
             let id = slot.id
@@ -201,10 +206,13 @@ pub fn settle_focus(a: App, mut rt: tui.Runtime<Action>, mut seen: Seen) {
         seen.screen = .Some(a.screen)
         start_focus(a, mut rt)
     } else if field.is_none() && seen.field is .Some(before) {
-        // Back to the button that opened the field.
+        // On to the new colour, or back to the button that opened the field.
         let opener: Action = match before {
-            .Hex => .StartHex,
-            .Keys => .StartKeys,
+            .Hex | .Keys => {
+                focus_colour(mut rt)
+                seen.field = field
+                return
+            },
             .Filter => .StartFilter,
             .Profile => .StartSave,
             .Image => .StartImage,
@@ -312,8 +320,13 @@ pub fn action_for(ev: terminal.Event, a: App, mut rt: tui.Runtime<Action>) -> Op
         }
         // A drag in progress goes on to its slider, wherever the mouse is.
         let dragging = a.drag.is_some() || a.key_drag.is_some()
-        if !dragging { if rt.route_event(ev) is .Some(ix) { return rt.msg_at(ix) } }
-        return mouse_action(kind, col, row, a, rt)
+        let pressed: Option<u32> = if dragging { .None } else { rt.route_event(ev) }
+        let action = if pressed is .Some(ix) { rt.msg_at(ix) } else { mouse_action(kind, col, row, a, rt) }
+        if kind == terminal.MOUSE_PRESS && !(action is .Some(.SetSlider { .. })) {
+            // Whatever was clicked, the arrow keys go on with its colour.
+            if a.screen == .Lights || a.screen == .Keyboard || action is .Some(.Hex { .. }) { focus_colour(mut rt) }
+        }
+        return action
     }
     let _ = rt.route_event(ev)
     .None

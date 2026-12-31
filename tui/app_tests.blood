@@ -8,6 +8,7 @@ priv fn machine() -> State {
     let profiles: Vec<str> = []
     for p in PROFILES { profiles.push(p.clone()) }
     State {
+        driver: true
         keyboard: .Some(Keyboard {
             mode: "static", color: rgb("#c800ff"), brightness: 200, speed: .Some(5), direction: .Some("right")
             modes: std.text.split_whitespace("off static breathing rainbow snake ripple neon rain explosion pulse stars meteor aura perkey")

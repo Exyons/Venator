@@ -99,6 +99,7 @@ class Interface(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.program = pathlib.Path(tmp.name) / "venator-tui"
         self.exec = mock.Mock()
+        self.places = venator._tui_programs
         for target, name, value in ((venator, "_tui_programs", lambda: [self.program]),
                                     (venator.os, "execve", self.exec)):
             p = mock.patch.object(target, name, value)
@@ -114,6 +115,10 @@ class Interface(unittest.TestCase):
         run("tui")
         self.assertEqual(self.exec.call_args.args[:2], (self.program, [str(self.program)]))
         self.assertEqual(self.exec.call_args.args[2]["VENATOR_CLI"], str(CLI))
+
+    def test_any_prefix(self):
+        with mock.patch.object(venator, "__file__", "/opt/venator/bin/venator"):
+            self.assertIn(pathlib.Path("/opt/venator/lib/venator/venator-tui"), self.places())
 
     def test_not_installed(self):
         code, said = run("tui")

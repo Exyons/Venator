@@ -326,6 +326,94 @@ def ending(program, root):
     check("SIGTERM", status is not None and restored(tui.out), f"status {status}")
 
 
+def closed(program, root):
+    """The window is closed before the pause after an arrow key is over."""
+    log = root / "log"
+    for how in ("window closed", "SIGHUP and window closed"):
+        log.write_text("")
+        tui = started(program, root)
+        tui.send(b"\x1b[C")
+        tui.read(0.1)
+        early = log.read_text()
+        if how != "window closed":
+            os.kill(tui.pid, signal.SIGHUP)
+        os.close(tui.fd)
+        end, ended = time.monotonic() + 4, 0
+        while time.monotonic() < end and not ended:
+            ended = os.waitpid(tui.pid, os.WNOHANG)[0]
+            time.sleep(0.02)
+        if not ended:
+            os.kill(tui.pid, signal.SIGKILL)
+            os.waitpid(tui.pid, 0)
+        colour = (root / "sys/class/venator/keyboard0/color").read_text().strip()
+        check(f"{how}: still saves", early == "" and log.read_text().startswith(f"rgb static {colour} "), repr(log.read_text()))
+        check(f"{how}: ends", ended != 0)
+
+
+def picked(program, root):
+    """Pick a key, click a colour, change it with the arrows, close the window."""
+    kb, log = root / "sys/class/venator/keyboard0", root / "log"
+    (root / "config/keymap.json").write_text((HERE.parent.parent / "cli/keymaps/ph16-71.json").read_text())
+    tui = started(program, root)
+    tui.send(b"2")
+    tui.read(0.3)
+    tui.send(b"kW\r")
+    tui.read(0.3)
+    # Another size draws everything again, so its place can be found.
+    tui.out = b""
+    fcntl.ioctl(tui.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS + 1, 0, 0))
+    tui.read(0.4)
+
+    def painted():
+        frame = (kb / "frame").read_bytes()
+        cells = [frame[i:i + 3].hex() for i in range(0, 384, 3)]
+        return [c for c in cells if c not in ("c800ff", "000000")]
+    # The first ready-made colour is this red.
+    row = row_of(tui, rb"\x1b\[[0-9;]*48;2;255;42;42[0-9;]*m")
+    for col in range(2, 40):
+        tui.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
+        tui.read(0.05)
+        if painted():
+            break
+    tui.read(0.4)
+    before = painted()
+    check("a click on a colour paints the key", before == ["ff2a2a"], f"{before} at {col},{row}")
+    tui.send(b"\x1b[C\x1b[C")
+    tui.read(0.1)
+    after = painted()
+    check("then the arrows change it", len(after) == 1 and after != before, repr(after))
+    os.close(tui.fd)
+    end = time.monotonic() + 4
+    while time.monotonic() < end and not os.waitpid(tui.pid, os.WNOHANG)[0]:
+        time.sleep(0.02)
+    check("and closing the window saves it", bool(after) and after[0] in log.read_text().lower())
+
+
+def asleep(program, root):
+    """The timeout has darkened a painted keyboard. A change keeps the keys."""
+    kb = root / "sys/class/venator/keyboard0"
+    (kb / "frame").write_bytes(bytes([0, 255, 0]) * 128)
+    (kb / "mode").write_text("off\n")
+    (root / "config/profiles/default.json").write_text('{"mode": "perkey", "timeout": 5}')
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--keepalive"])
+    (root / "cache").mkdir(exist_ok=True)
+    (root / "cache/background.pid").write_text(str(worker.pid))
+    try:
+        tui = started(program, root)
+        row = row_of(tui, b"Brightness")
+        tui.send(f"\x1b[<0;40;{row}M\x1b[<0;40;{row}m".encode())
+        tui.read(1)
+        check("painted keys survive the timeout", (kb / "mode").read_text() == "perkey\n" and
+              (kb / "frame").read_bytes() == bytes([0, 255, 0]) * 128, (kb / "mode").read_text().strip())
+        saved = (root / "log").read_text()
+        check("and are saved", "00ff00" in saved and "static" not in saved, saved[:60])
+        tui.send(b"q")
+        tui.finish()
+    finally:
+        worker.kill()
+        worker.wait()
+
+
 def stuck(program, root):
     """A command that hangs must not keep the user from their shell."""
     cli = root / "venator"
@@ -556,7 +644,7 @@ def still(program, root):
     check("quit from Power", tui.finish() == 0)
 
 
-PARTS = {"effects": effects, "fans": fans, "still": still, "both": both, "switches": switches, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
+PARTS = {"effects": effects, "fans": fans, "still": still, "both": both, "switches": switches, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "closed": closed, "asleep": asleep, "picked": picked, "outside": outside, "ending": ending}
 
 
 def main():

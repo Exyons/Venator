@@ -3398,7 +3398,8 @@ def cmd_lightbar_anim(args: argparse.Namespace) -> None:
 def _tui_programs() -> list[Path]:
     """Where the terminal interface can be, the installed one first."""
     here = Path(__file__).resolve().parent
-    return [Path("/usr/local/lib/venator/venator-tui"),
+    return [here.parent / "lib" / "venator" / "venator-tui",     # same PREFIX
+            Path("/usr/local/lib/venator/venator-tui"),
             Path("/usr/lib/venator/venator-tui"),
             here.parent / "tui" / "build" / "venator-tui"]   # source checkout
 
