@@ -47,6 +47,7 @@ Input    { width: 28; }
 .lb-row Input  { padding: 0 1; margin-right: 2; }
 .lb-row Button { margin-left: 2; }
 .lb-color      { width: 12; }   /* RRGGBB + cursor + breathing room */
+.bl-path       { width: 1fr; }
 .lb-num        { width: 9; }    /* 3 digits + spinner padding */
 
 /* Tighter button row spacing — earlier rev had `padding: 1 0` on

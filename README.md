@@ -65,6 +65,7 @@ terminal UI, or systemd at login.
   `power-profiles-daemon`, `tuned`, `auto-cpufreq`, `system76-power`,
   and `tlp`.
 - **Battery health** — 80 % charge cap and calibration cycle.
+- **Custom boot logo** — your own image at power‑on.
 - **Restore at login** — your last keyboard + lightbar scheme and the
   right power profile come back automatically.
 - **CLI + TUI, one brain** — the CLI and the Textual TUI drive the same
@@ -82,6 +83,7 @@ terminal UI, or systemd at login.
 | Power profiles   | ✅ | mainline `acer-wmi` `platform_profile` |
 | Fans / temps     | ✅ | `acer` hwmon |
 | Battery limit    | ✅ | our kernel module (`WMBE`), with mainline fallback |
+| Boot logo        | ✅ | image on the EFI partition, drawn by the firmware |
 
 Primary target is the **PH16‑71**. Other Predator/Helios models with the
 same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
@@ -95,6 +97,7 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 | PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 |
 | PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 |
 | PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 |
 
 ## Requirements
 
@@ -394,6 +397,23 @@ venator lightbar off
 venator lightbar wake                         # recover a stuck-off bar
 ```
 
+### Boot logo
+
+First turn on the boot animation and sound option in the BIOS setup menu;
+the firmware ignores custom logos while it's off. Setting it with
+`venator misc boot-sound on` didn't survive a reboot on BIOS 1.18.
+
+```bash
+sudo venator boot-logo set ~/Pictures/logo.png
+venator boot-logo set logo.png --preview out.jpg   # convert only, no install
+venator boot-logo status
+sudo venator boot-logo reset                       # back to Acer's logo
+```
+
+Images are converted to JPEG and shrunk to fit 40 % of the screen in each
+direction (1024×640 on a 2560×1600 panel). This needs ImageMagick. GIFs are
+installed unchanged. The logo is stored in `EFI/OEM/` on the EFI partition.
+
 ### Unified keyboard + lightbar
 
 ```bash
@@ -500,10 +520,9 @@ docs/            sysfs.md, INSTALL.md, MODELS.md
 
 Planned / wanted — contributions very welcome:
 
-1. **Custom boot logo** — replace the BIOS splash image.
-2. **USB powered‑off charging** — toggle charging the USB‑A port while
+1. **USB powered‑off charging** — toggle charging the USB‑A port while
    the laptop is asleep/off.
-3. **Hosted documentation wiki** — move the deep docs to a browsable web
+2. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.

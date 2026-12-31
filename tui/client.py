@@ -515,6 +515,18 @@ class PredatorSenseClient:
     def lightbar_off(self) -> subprocess.CompletedProcess:
         return self._run("lightbar", "off")
 
+    # ---- boot logo
+
+    def boot_logo_status(self) -> str:
+        return self._run("boot-logo", "status").stdout.rstrip()
+
+    def boot_logo_sudo(self, *args: str) -> int:
+        """Runs in the foreground so sudo can ask for a password."""
+        rc = subprocess.run(["sudo", self.cli_path, "boot-logo", *args]
+                            ).returncode
+        input("\nPress Enter to go back to Venator ")
+        return rc
+
     # ---- animations + designs catalogue (read filesystem, no CLI)
 
     def list_animations(self) -> dict[str, Path]:

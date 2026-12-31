@@ -9,7 +9,7 @@ Currently shipping:
 
 - **`venator tui`** — Textual terminal UI with a live keyboard
   preview, controls, effects, designs, animations, profiles, per-key
-  painting, plus power/battery/thermal/lightbar/unified tabs. Works over
+  painting, plus power/battery/thermal/lightbar/unified/boot logo tabs. Works over
   SSH. Invoked as a subcommand of the main CLI (no separate binary).
 
 ## Install
@@ -44,6 +44,7 @@ tui_tab_power.py       PowerTabMixin     (profile + AC/battery policy + fans/tem
 tui_tab_battery.py     BatteryTabMixin
 tui_tab_lightbar.py    LightbarTabMixin
 tui_tab_unified.py     UnifiedTabMixin
+tui_tab_bootlogo.py    BootLogoTabMixin
 client.py          shared CLI/sysfs library (also used by future frontends)
 ```
 

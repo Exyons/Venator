@@ -22,6 +22,7 @@ focused modules in the same directory:
     tui_tab_battery.py Battery tab
     tui_tab_lightbar.py    Lightbar tab
     tui_tab_unified.py Unified keyboard+lightbar tab
+    tui_tab_bootlogo.py    Boot logo tab
 
 PredatorSenseApp composes one mixin per tab. Each tab owns its own
 compose / refresh / button-routing; this file keeps only the cross-tab
@@ -66,6 +67,7 @@ from tui_tab_power import PowerTabMixin
 from tui_tab_battery import BatteryTabMixin
 from tui_tab_lightbar import LightbarTabMixin
 from tui_tab_unified import UnifiedTabMixin
+from tui_tab_bootlogo import BootLogoTabMixin
 
 
 # Neon Predator — the signature look. Magenta + cyan accents over a
@@ -104,6 +106,7 @@ class PredatorSenseApp(
     BatteryTabMixin,
     LightbarTabMixin,
     UnifiedTabMixin,
+    BootLogoTabMixin,
     App,
 ):
     # App-level styling lives in tui.tcss next to this file. Textual
@@ -161,6 +164,8 @@ class PredatorSenseApp(
                 yield from self._compose_lightbar()
             with TabPane("UNIFIED",  id="unified"):
                 yield from self._compose_unified()
+            with TabPane("BOOT LOGO", id="bootlogo"):
+                yield from self._compose_bootlogo()
         # Slim at-a-glance strip above the key-hint footer — recovers the
         # live profile / temp / brightness the old top bar used to show.
         yield Static("", id="livestat")
@@ -237,6 +242,8 @@ class PredatorSenseApp(
                 self._refresh_lightbar()
             elif tab == "unified":
                 self._refresh_unified()
+            elif tab == "bootlogo":
+                self._refresh_bootlogo()
         except Exception:
             pass
 
@@ -265,6 +272,7 @@ class PredatorSenseApp(
             self._battery_handle_button,
             self._lightbar_handle_button,
             self._unified_handle_button,
+            self._bootlogo_handle_button,
         ):
             if handler(bid, event):
                 return

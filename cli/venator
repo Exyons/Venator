@@ -25,6 +25,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -2229,7 +2230,8 @@ _MISC_ATTRS = {
                       "LCD overdrive — sharper transitions at the "
                       "cost of slight overshoot ghosting."),
     "boot-sound":    ("boot_sound",
-                      "Acer chime at boot. Persists in firmware."),
+                      "Boot animation and sound. Set it in the BIOS menu: "
+                      "changes made here can be lost at the next boot."),
 }
 
 
@@ -2273,7 +2275,249 @@ def cmd_misc(args: argparse.Namespace) -> None:
             "venator group + udev rule)")
     except OSError as e:
         die(f"failed to set {args.feature}: {e}")
-    print(f"{args.feature}: {_read_first_line(p)}")
+    now = _read_first_line(p)
+    if now != target:
+        die(f"the firmware accepted the change, but {args.feature} still "
+            f"reads {now or 'nothing'}")
+    print(f"{args.feature}: {now}")
+    if args.feature == "boot-sound":
+        print("note: this can be lost at the next boot. If it is, change it "
+              "in the BIOS setup menu.")
+
+
+# ---------------------------------------------------- custom boot logo
+#
+# The firmware draws \EFI\OEM\AcerLogo.jpg (or .gif) from the EFI system
+# partition instead of its built-in logo, but only while the boot animation and
+# sound option is on. PredatorSense just copies the file there; no WMI call is
+# involved. Confirmed on a PH16-71 with BIOS 1.18.
+
+DMI_ACER_OEM = Path("/sys/firmware/dmi/entries/172-0/raw")
+BGRT_DIR = Path("/sys/firmware/acpi/bgrt")
+MOUNTS_FILE = Path("/proc/self/mounts")
+DRM_DIR = Path("/sys/class/drm")
+ESP_MOUNTPOINTS = ("/boot", "/efi", "/boot/efi")
+ESP_PARTTYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+BOOT_LOGO_NAMES = ("AcerLogo.jpg", "AcerLogo.gif")
+BOOT_LOGO_MAX_BYTES = 35_000_000
+
+
+def _boot_logo_supported(raw: bytes) -> bool:
+    """Acer's SMBIOS type 172: 4-byte header, 2-byte version, then 3-byte
+    entries (tag, u16 value). Tag 0x0D says whether custom logos work.
+    """
+    body = raw[6:raw[1]] if len(raw) > 6 and raw[0] == 172 else b""
+    return any(body[i] == 0x0d and int.from_bytes(body[i + 1:i + 3], "little")
+               for i in range(0, len(body) - 2, 3))
+
+
+def _boot_logo_limit() -> tuple[int, int] | None:
+    """Acer's limit: 40% of the built-in panel's width and height."""
+    for modes in sorted(DRM_DIR.glob("card*-eDP-*/modes")):
+        m = re.match(r"(\d+)x(\d+)", _read_first_line(modes))
+        if m:
+            return int(m[1]) * 2 // 5, int(m[2]) * 2 // 5
+    return None
+
+
+def _image_info(data: bytes) -> tuple[str, int, int]:
+    """(extension, width, height) of an image the firmware can draw.
+    Raises ValueError for everything else.
+    """
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) > 10:
+        return ("gif", int.from_bytes(data[6:8], "little"),
+                int.from_bytes(data[8:10], "little"))
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG or GIF")
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xff:
+            break
+        marker = data[i + 1]
+        if marker == 0xff:              # padding
+            i += 1
+            continue
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            if marker != 0xc0:
+                raise ValueError("not a baseline JPEG")
+            if data[i + 9] not in (1, 3):
+                raise ValueError("not an RGB or greyscale JPEG")
+            return ("jpg", int.from_bytes(data[i + 7:i + 9], "big"),
+                    int.from_bytes(data[i + 5:i + 7], "big"))
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    raise ValueError("damaged JPEG")
+
+
+def _find_esp(override: str | None) -> Path:
+    if override:
+        esp = Path(override)
+        if not (esp / "EFI").is_dir():
+            die(f"{esp} has no EFI folder, so it isn't the EFI partition")
+        return esp
+    found = []
+    for line in MOUNTS_FILE.read_text().splitlines():
+        dev, target, fstype = line.split()[:3]
+        if fstype != "vfat" or target not in ESP_MOUNTPOINTS:
+            continue
+        r = subprocess.run(["blkid", "-p", "-o", "value", "-s",
+                            "PART_ENTRY_TYPE", dev],
+                           capture_output=True, text=True)
+        if (r.stdout.strip() or ESP_PARTTYPE) == ESP_PARTTYPE \
+                and (Path(target) / "EFI").is_dir():
+            found.append(Path(target))
+    with_oem = [p for p in found if (p / "EFI" / "OEM").is_dir()]
+    found = with_oem or found
+    if len(found) != 1:
+        die("couldn't find the EFI partition; pass its mount point with --esp")
+    return found[0]
+
+
+def _convert_boot_logo(src: Path, data: bytes, limit: tuple[int, int]
+                       ) -> bytes:
+    """Any image -> plain baseline JPEG inside the limit. Runs as the
+    invoking user, because it parses a file root shouldn't trust.
+    """
+    as_user = {}
+    if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
+        as_user = {"user": int(os.environ["SUDO_UID"]),
+                   "group": int(os.environ["SUDO_GID"]), "extra_groups": []}
+    try:
+        r = subprocess.run(
+            ["magick", "-[0]", "-auto-orient", "-background", "black",
+             "-flatten", "-resize", f"{limit[0]}x{limit[1]}>",
+             "-colorspace", "sRGB", "-type", "TrueColor", "-depth", "8",
+             "-strip", "-interlace", "none", "-sampling-factor", "4:2:0",
+             "-quality", "92", "jpg:-"],
+            input=data, capture_output=True, timeout=60, **as_user)
+    except FileNotFoundError:
+        die("ImageMagick isn't installed. Install it, or pass a baseline "
+            f"JPEG or a GIF no larger than {limit[0]}x{limit[1]}")
+    except subprocess.TimeoutExpired:
+        die(f"converting {src} took too long")
+    if r.returncode != 0 or not r.stdout:
+        die(f"couldn't convert {src}: "
+            f"{r.stderr.decode(errors='replace').strip()[:300]}")
+    return r.stdout
+
+
+def _prepare_boot_logo(src: Path, limit: tuple[int, int]
+                       ) -> tuple[bytes, str, int, int]:
+    try:
+        data = src.read_bytes()
+    except OSError as e:
+        die(f"can't read {src}: {e.strerror}")
+    try:
+        ext, w, h = _image_info(data)
+        ready = ext == "gif" or not shutil.which("magick")
+    except ValueError:
+        ready = False
+    if not ready:
+        data = _convert_boot_logo(src, data, limit)
+        ext, w, h = _image_info(data)
+    if not (0 < w <= limit[0] and 0 < h <= limit[1]):
+        die(f"{src} is {w}x{h}; the limit on this screen is "
+            f"{limit[0]}x{limit[1]}")
+    if len(data) > BOOT_LOGO_MAX_BYTES:
+        die(f"{src} is larger than 35 MB")
+    return data, ext, w, h
+
+
+def _boot_sound_note() -> None:
+    if _read_first_line(VENATOR_GAMING_DIR / "boot_sound") == "0":
+        print("note: the boot animation and sound option is off, so the "
+              "firmware will show\n      Acer's logo. Turn it on in the BIOS "
+              "setup menu.")
+
+
+def cmd_boot_logo_status(args: argparse.Namespace) -> None:
+    limit = _boot_logo_limit()
+    if limit:
+        print(f"  largest logo   {limit[0]}x{limit[1]}")
+    try:
+        head = (BGRT_DIR / "image").read_bytes()[:26]
+        print(f"  last boot drew {int.from_bytes(head[18:22], 'little')}x"
+              f"{abs(int.from_bytes(head[22:26], 'little', signed=True))}")
+    except OSError:
+        print("  last boot drew (not reported)")
+    if os.geteuid() != 0:
+        print("  installed      (run with sudo to check)")
+    else:
+        oem = _find_esp(args.esp) / "EFI" / "OEM"
+        names = [n for n in BOOT_LOGO_NAMES if (oem / n).is_file()]
+        print("  installed      "
+              + (", ".join(str(oem / n) for n in names) or "none (Acer's logo)"))
+        for n in names:
+            try:
+                ext, w, h = _image_info((oem / n).read_bytes())
+                print(f"                 {ext} {w}x{h}")
+            except ValueError as e:
+                print(f"                 unusable: {e}")
+    _boot_sound_note()
+
+
+def cmd_boot_logo_set(args: argparse.Namespace) -> None:
+    limit = _boot_logo_limit()
+    if limit is None:
+        die("couldn't read the built-in screen's resolution")
+    data, ext, w, h = _prepare_boot_logo(Path(args.image), limit)
+    if args.preview:
+        out = Path(args.preview)
+        out.write_bytes(data)
+        _chown_to_invoker(out)
+        print(f"wrote {out} ({ext} {w}x{h}, {len(data)} bytes); "
+              "nothing was installed")
+        return
+    if os.geteuid() != 0:
+        die("installing a boot logo needs root: sudo venator boot-logo set ...")
+    try:
+        supported = _boot_logo_supported(DMI_ACER_OEM.read_bytes())
+    except OSError:
+        supported = False
+    if not supported:
+        die("this firmware doesn't report custom boot logo support")
+
+    esp = _find_esp(args.esp)
+    oem = esp / "EFI" / "OEM"
+    dest, tmp = oem / f"AcerLogo.{ext}", oem / "AcerLogo.tmp"
+    if shutil.disk_usage(esp).free < len(data) + 1_000_000:
+        die(f"not enough free space on {esp}")
+    try:
+        oem.mkdir(exist_ok=True)
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if tmp.read_bytes() != data:
+            raise OSError("the written file doesn't match")
+        os.replace(tmp, dest)
+        for name in BOOT_LOGO_NAMES:    # the firmware should find only one
+            if name != dest.name:
+                (oem / name).unlink(missing_ok=True)
+        os.sync()
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        die(f"failed to install the logo in {oem}: {e}")
+    print(f"boot logo: {dest} ({w}x{h}, {len(data)} bytes)")
+    print("reboot to see it; undo with: sudo venator boot-logo reset")
+    _boot_sound_note()
+
+
+def cmd_boot_logo_reset(args: argparse.Namespace) -> None:
+    if os.geteuid() != 0:
+        die("needs root: sudo venator boot-logo reset")
+    oem = _find_esp(args.esp) / "EFI" / "OEM"
+    removed = []
+    for name in BOOT_LOGO_NAMES:
+        try:
+            (oem / name).unlink()
+            removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(f"failed to remove {oem / name}: {e}")
+    os.sync()
+    print(f"removed {', '.join(removed)}; Acer's logo returns on the next boot"
+          if removed else "no custom boot logo installed")
 
 
 # ---------------------------------------------------- lightbar (rear EC RGB)
@@ -3569,6 +3813,23 @@ def build_parser() -> argparse.ArgumentParser:
     misc.add_argument("value", nargs="?",
                       help="on/off (omit to read current state of one feature)")
     misc.set_defaults(func=cmd_misc)
+
+    # ---- custom boot logo ------------------------------------------
+    bl = sub.add_parser("boot-logo", help="replace the logo shown at power-on"
+                        ).add_subparsers(dest="bl_cmd", required=True)
+    bls = bl.add_parser("status", help="show the installed logo and the limits")
+    bls.set_defaults(func=cmd_boot_logo_status)
+    blset = bl.add_parser("set", help="install an image as the boot logo (sudo)")
+    blset.add_argument("image", help="any image; GIFs are installed unchanged")
+    blset.add_argument("--preview", metavar="FILE",
+                       help="write the converted image to FILE and stop")
+    blset.set_defaults(func=cmd_boot_logo_set)
+    blr = bl.add_parser("reset", help="go back to Acer's logo (sudo)")
+    blr.set_defaults(func=cmd_boot_logo_reset)
+    for q in (bls, blset, blr):
+        q.add_argument("--esp", metavar="DIR",
+                       help="where the EFI partition is mounted "
+                            "(default: found automatically)")
 
     # ---- lightbar (rear 3-zone EC RGB strip on PH16-71) ------------
     lb = sub.add_parser(
