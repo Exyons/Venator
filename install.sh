@@ -294,7 +294,7 @@ setup_group_and_udev() {
             step "Adding $INVOKER to 'venator' group"
             usermod -aG venator "$INVOKER"; added=1
         fi
-        # The background worker reads /dev/input/by-path/*-event-kbd to
+        # The background worker reads the keyboards in /dev/input to
         # implement wake-on-keypress for our custom designs / animations.
         # On Fedora those devices are root:input 660, so the user needs
         # 'input' group membership for non-sudo invocations to work.
@@ -322,9 +322,9 @@ setup_group_and_udev() {
         udevadm trigger -s venator -c add
         udevadm settle 2>/dev/null || sleep 0.3
         local mode_grp
-        mode_grp=$(stat -c '%G' /sys/class/venator/keyboard0/mode 2>/dev/null || true)
+        mode_grp=$(stat -c '%G' /sys/class/venator/keyboard*/mode 2>/dev/null | head -n 1 || true)
         if [ "$mode_grp" = venator ]; then
-            info "sysfs perms applied: /sys/class/venator/keyboard0/mode -> group venator (664)"
+            info "sysfs perms applied: /sys/class/venator/keyboard*/mode -> group venator (664)"
         else
             warn "udev rule didn't apply (mode is group '$mode_grp', want 'venator')."
             warn "Try: sudo udevadm control --reload && sudo udevadm trigger -s venator -c add"

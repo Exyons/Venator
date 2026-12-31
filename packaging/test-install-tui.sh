@@ -65,6 +65,31 @@ expect broken
 run none broken e; ok "a program that doesn't run here is not installed" "$(left e)" 0
 expect good
 
+# Some systems don't run programs from /tmp.
+if unshare -rm true 2>/dev/null && [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$work/noexec" "$work/plain"
+    printf '#!/bin/sh\nshift 3\nexec "$@"\n' >"$work/plain/runuser"; chmod +x "$work/plain/runuser"
+    strict() { # RELEASE ROOT [FOLDER]: programs don't run from the temporary folder, nor from FOLDER
+        mkdir -p "$work/$2/usr/local/lib/venator"
+        STUBS="$work/plain:" run none "$1" "$2" TMPDIR="$work/noexec" unshare -rm sh -c '
+            for dir in "$TMPDIR" ${1:+"$1"}; do mount -t tmpfs -o noexec tmpfs "$dir" || exit 9; done
+            shift; "$@"; status=$?
+            ls -A "$DESTDIR$PREFIX/lib/venator" >"'"$work"'/there"; exit $status' sh "${3:-}"
+    }
+    strict good k; ok "programs can't run in /tmp: status" $? 0
+    ok "it is installed all the same" "$(is k)" "# downloaded"
+    ok "nothing else is left there" "$(left k)" 1
+    expect broken
+    strict broken l; ok "one that doesn't run anywhere is not installed" "$(left l)" 0
+    ok "and glibc is named" "$(grep -c glibc "$work/out")" 1
+    expect good
+    strict good n "$work/n/usr/local/lib/venator"; ok "nor where it is installed: status" $? 0
+    ok "nothing is left there" "$(cat "$work/there")" ""
+    ok "the folder is named, not glibc" "$(grep -c "n/usr/local/lib/venator" "$work/out") $(grep -c glibc "$work/out")" "1 0"
+else
+    echo "skip  /tmp without programs: no mounts here"
+fi
+
 program "$version" built >"$work/built"; chmod +x "$work/built"
 compiler has 0.0.28 "cp '$work/built' \"\$2\"; id -un >'$work/builder'"
 run has good f; ok "with Blood it is built" "$(is f)" "# built"
