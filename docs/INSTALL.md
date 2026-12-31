@@ -1,222 +1,175 @@
-# Install
+# Installation
 
-End-to-end setup for the Predator Helios 16 (PH16-71). Tested on
-Fedora 43 + CachyOS 7.0.5 with Secure Boot **enabled**. The kernel-module
-step is **OS-aware**: it detects Fedora vs Arch/CachyOS and runs the right
-build + signing routine.
+Start with a [supported laptop](MODELS.md), a recent Linux kernel with
+`acer-wmi` and a system that uses systemd. Venator builds a kernel module,
+the driver that lets Linux talk to the hardware.
 
-## 1. Kernel module
+## Dependencies
 
-One command does the right thing per distro:
+Install the development files (headers) for your **running** kernel.
+`uname -r` shows its exact version. Pick the command for your distribution.
 
-```bash
-sudo make module-install        # = ./install.sh --auto
-```
-
-`install.sh` reads `/etc/os-release` (`ID` / `ID_LIKE`) and dispatches:
-
-- **Fedora / RHEL-like → `hook`** — installs a `kernel-install` hook that
-  rebuilds + re-signs the module on every kernel upgrade.
-- **Arch / CachyOS / other → `manual`** — one-shot build for the current
-  kernel; re-run after each kernel upgrade.
-
-Force a routine with `sudo make hook-install` or `sudo make manual-install`.
-Either way the module ends up loaded and `/etc/modules-load.d/venator.conf`
-is in place (auto-load at boot).
-
-**Signing is OFF by default** (non-Secure Boot). To sign for Secure Boot,
-add `SECUREBOOT=1` to any target (e.g. `sudo make module-install
-SECUREBOOT=1`) — see [1c. Secure Boot](#1c-secure-boot-signing).
-
-### 1a. Fedora — kernel-install hook
+### Fedora
 
 ```bash
-sudo dnf install kernel-devel-$(uname -r) make gcc
-sudo make hook-install                                   # = install.sh --hook
-# signed:  sudo make hook-install SECUREBOOT=1
+sudo dnf install git python3 curl kernel-devel-$(uname -r) make gcc
 ```
 
-What it does:
-
-1. Stages the sources to `/usr/src/venator/`.
-2. Installs the hook to `/etc/kernel/install.d/99-venator.install`.
-3. Builds + installs once for the running kernel, then modprobes.
-   With `SECUREBOOT=1` it first autodetects/creates an akmods-style signing
-   key under `/etc/pki/akmods/` and signs.
-
-On every future `kernel-install add KVER` (run by the kernel RPM
-scriptlets on upgrade) the hook rebuilds, (re-signs if a key exists),
-installs to `/lib/modules/$KVER/extra/venator/`, and depmods. It always
-exits 0 so it can never block a kernel install; errors land in
-`journalctl -t venator-hook -b`.
-
-### 1b. Arch / CachyOS — manual build
+### Arch Linux
 
 ```bash
-sudo pacman -S --needed base-devel linux-cachyos-headers   # or linux-headers
-sudo make manual-install                                   # = install.sh --manual
-# signed:  sudo make manual-install SECUREBOOT=1
+sudo pacman -S --needed git python curl base-devel linux-headers
 ```
 
-What it does:
+For a different kernel, use the corresponding headers, for example
+`linux-lts-headers` for `linux-lts`.
 
-1. Builds against `/lib/modules/$(uname -r)/build`. CachyOS kernels are
-   **Clang/LLD-built**; the module Makefile detects `CONFIG_CC_IS_CLANG=y`
-   and adds `LLVM=1` automatically (building with GCC against a Clang
-   kernel fails on `-mllvm`, `-mretpoline-external-thunk`, etc.).
-2. Installs to `/lib/modules/$(uname -r)/extra/venator/`, `depmod -a`,
-   writes modules-load.d, modprobes. Unsigned unless `SECUREBOOT=1`.
-
-CachyOS doesn't enforce module signatures (`lockdown` is `none`), so the
-unsigned module loads even with Secure Boot enabled. Trade-off: re-run after
-every kernel upgrade.
-
-### 1b′. Debian / Ubuntu (and any other distro) — manual build
-
-The `--manual` routine is the **universal one-shot** path; it works on any
-distro with kernel headers + a C toolchain + systemd, not just Arch.
+### CachyOS
 
 ```bash
-# Debian / Ubuntu / Mint / Pop!_OS:
-sudo apt install linux-headers-$(uname -r) build-essential
-sudo ./install.sh                  # auto-detects -> manual on non-Fedora
+sudo pacman -S --needed git python curl base-devel linux-cachyos-headers clang lld llvm
 ```
 
-It builds against `/lib/modules/$(uname -r)/build`, installs to
-`/lib/modules/$(uname -r)/extra/venator/`, `depmod`s, writes modules-load.d,
-and modprobes — identical to the Arch path. If `install.sh` can't find the
-kernel headers it aborts with a per-distro install hint.
+The installer detects kernels built with Clang and switches to `LLVM=1`
+to use the matching compiler tools.
 
-**Auto-rebuild on kernel upgrade is currently Fedora-only** (the
-kernel-install hook). On Arch, Debian/Ubuntu, and every other distro, re-run
-`sudo ./install.sh` after a kernel upgrade. A cross-distro DKMS path is planned.
-
-### 1c. Secure Boot (signing)
-
-Signing is opt-in. Add `SECUREBOOT=1` (or pass `--secureboot` to
-`install.sh`). The installer resolves a key in this order:
-
-1. akmods keys under `/etc/pki/akmods/` (priv + der/cer/crt);
-2. `/var/lib/shim-signed/mok/MOK.{priv,der}`;
-3. **sbctl** `db` keypair at `/var/lib/sbctl/keys/db/db.{key,pem}`.
-
-It signs the `.ko` via the kernel's `sign-file`. (`sbctl sign` itself only
-handles EFI binaries, not ELF modules — we use its key with `sign-file`.)
-Provide your own with `--mok-priv PATH --mok-cert PATH`. On Fedora `--hook`,
-if no key exists one is generated and the `mokutil --import` line printed for
-you to enroll. If `SECUREBOOT=1` is set but no key is found, the install
-aborts rather than producing a module that won't load.
-
-### install.sh flags reference
-
-```
---auto                (default) detect OS: Fedora -> hook, Arch/other -> manual
---hook                kernel-install hook; auto-rebuild on every upgrade (Fedora)
---manual              build + install for current kernel
---secureboot          sign the module (off by default); resolves a key
---mok-priv PATH       explicit signing private key (.priv/.key); implies --secureboot
---mok-cert PATH       explicit signing cert (.der/.cer/.crt/.pem); implies --secureboot
---no-sign             explicitly disable signing (the default)
---uninstall           remove the module + everything install.sh installs
---skip-group          don't create the venator group / set udev perms
--h, --help            help
-```
-
-## 2. Userspace
+### Debian and Ubuntu
 
 ```bash
-sudo make install
-# or:
-sudo make install PREFIX=/usr
+sudo apt install git python3 curl linux-headers-$(uname -r) build-essential
 ```
 
-That installs:
+### Other distributions
 
-| File                                                | From repo                            |
-|-----------------------------------------------------|--------------------------------------|
-| `$PREFIX/bin/venator`                        | `cli/venator`                 |
-| `$PREFIX/share/venator/animations/*`         | `cli/animations/`                    |
-| `$PREFIX/share/venator/designs/*`            | `cli/designs/`                       |
-| `$PREFIX/share/venator/keymaps/*`            | `cli/keymaps/`                       |
-| `$PREFIX/lib/venator/venator-tui`            | built from `tui/`, or downloaded |
-| `/etc/udev/rules.d/70-venator.rules`         | `udev/70-venator.rules`       |
-| `/etc/systemd/user/venator-restore.service`  | `systemd/...`                        |
+Install Git, Python 3, `curl` or `wget`, kernel headers, `make` and the
+compiler your kernel was built with. Use `gcc` for a GCC kernel or
+`clang`, `lld` and `llvm` for a Clang kernel.
 
-The terminal UI (`venator tui`) comes from `packaging/install-tui.sh`:
-
-- With Blood 0.0.28 in `~/.blood`, it is built from source as your user, never
-  as root.
-- Otherwise it is downloaded from this version's GitHub release and installed
-  only if its SHA-256 checksum is the one in `packaging/venator-tui.sha256`. It
-  needs glibc 2.34 or newer.
-- If neither works, everything else still installs, and every setting works as a
-  command. Only `venator tui` is missing.
-
-## 3. Drop the sudo
+## Run the installer
 
 ```bash
-sudo groupadd -r venator
-sudo usermod -aG venator $USER
-sudo udevadm control --reload
-sudo udevadm trigger -s venator
-newgrp venator           # or log out and log back in
+git clone https://github.com/Exyons/Venator.git
+cd Venator
 ```
 
-Verify:
+The installer adds the user running `sudo` to two groups. The `venator`
+group grants access to hardware settings. The `input` group lets the lighting
+worker detect keypresses, and **also grants access to raw input events**
+for other programs running as that user. Use `--skip-group` if you manage
+device permissions yourself.
+
+If your kernel enforces module signatures, follow [Secure Boot](#secure-boot)
+instead of using the default unsigned build. Otherwise run this once.
 
 ```bash
-ls -l /sys/class/venator/keyboard0/mode
-# expect: -rw-rw-r-- 1 root venator ...
-venator status     # no sudo!
-venator rgb static '#ff0000'
+sudo ./install.sh
 ```
 
-If the group/mode columns still show `root root` and `-rw-r--r--`, the
-udev rule didn't fire. Verify:
+This installs both the driver and the user tools. Skip ahead to
+[Verify the installation](#verify-the-installation) when it finishes.
+
+## Secure Boot
+
+Request signing during installation.
 
 ```bash
-udevadm test /sys/class/venator/keyboard0 2>&1 | grep venator
+sudo ./install.sh --secureboot
 ```
 
-Most common cause: the module was loaded before `udevadm control --reload`.
-`sudo modprobe -r venator && sudo modprobe venator` after the
-reload forces the rule to run.
+**Fedora and related systems** use the kernel installation hook. It looks
+for a key in `/etc/pki/akmods/`. If necessary, install `akmods` and
+`mokutil` so the installer can generate a key and print the import command.
+Run the printed `sudo mokutil --import …` command for your certificate.
+Reboot and choose **Enroll MOK** in the startup menu. A Machine Owner Key
+(MOK) lets the system recognise modules signed with your key. After
+enrolment, check that the driver loads.
 
-## 4. Restore-at-login + live power switching
+**Manual builds** look for an akmods key first, then a shim MOK in
+`/var/lib/shim-signed/mok/`, then an `sbctl` database key in
+`/var/lib/sbctl/keys/db/`. Venator signs the module using the kernel’s
+`sign-file` tool. The kernel must already trust the signing key. Without a
+usable key, signing fails.
 
-`make install` enables two **user** services for the invoking user (so
-you usually don't need to do anything):
+To specify an existing key pair, supply both paths. This selects signing
+and a one-time build even on Fedora. Replace the examples with your own paths.
 
 ```bash
-# Restore the last keyboard + lightbar scheme AND the power profile for
-# the current power source at login. Every `rgb`/`lightbar` command
-# auto-saves the "default" profile, so no manual snapshot is needed.
-systemctl --user enable --now venator-restore
-
-# Watch the AC adapter and switch the power profile in real time on
-# plug/unplug (per the AC/battery power-policy). Without this the
-# policy is only applied at login.
-systemctl --user enable --now venator-powerwatch
+sudo ./install.sh --manual --mok-priv ~/MOK.priv --mok-cert ~/MOK.der
 ```
 
-The AC/battery policy itself is configured with `venator
-power-policy` (see the README's *Power & thermal* section). First-use
-defaults: Balanced on AC, Quiet on battery.
+## Verify the installation
 
-To swap which RGB profile gets restored, edit
-`/etc/systemd/user/venator-restore.service` or override per-user
-via `~/.config/systemd/user/venator-restore.service`.
+**Log out of your desktop session and back in** to pick up the new groups.
+Run these checks as your usual user.
+
+```bash
+id -nG
+ls /sys/class/venator/
+venator --version
+venator status
+venator tui
+```
+
+Look for a `keyboard` entry such as `keyboard0` and matching command and
+module versions. `venator status` should show the keyboard settings.
+Try the [terminal interface](01-terminal.md) or set a colour from the
+[command line](02-keyboard.md). If a check fails, see
+[troubleshooting](09-troubleshooting.md).
+
+## What gets installed
+
+| Location | Purpose |
+| --- | --- |
+| `/usr/local/bin/venator` | Python command-line interface (CLI) |
+| `/usr/local/share/venator/` | Animations, designs and keymaps |
+| `/usr/local/lib/venator/venator-tui` | Optional terminal user interface (TUI) |
+| `/lib/modules/<kernel>/extra/` | Driver for the selected kernel |
+| `/etc/modules-load.d/venator.conf` | Load the driver at boot |
+| `/etc/udev/rules.d/70-venator.rules` | Give group members access to devices |
+| `/etc/systemd/` | [Permissions, login restore and power switching](04-profiles.md) |
+
+The CLI uses Python’s standard library. The installer first tries to
+build the TUI as your user with [Blood](https://github.com/anomalyco/blood)
+0.0.28 in `~/.blood`. Otherwise it downloads the matching
+[release](https://github.com/Exyons/Venator/releases) and checks its SHA-256
+checksum against `packaging/venator-tui.sha256`. The download requires
+a 64-bit Intel or AMD processor and glibc 2.34 or newer. If both methods
+fail, you can still use the CLI.
+
+Optional packages include Pillow for keyboard images, ImageMagick for
+boot logos and `udisks2` for disk information.
+
+## Kernel upgrades
+
+The default `--auto` method reads `/etc/os-release`.
+
+- **Fedora and RHEL-like systems** use `--hook`. The installer stages
+  driver sources in `/usr/src/venator/`. The hook at
+  `/etc/kernel/install.d/99-venator.install` rebuilds the driver for each
+  new kernel and signs it when an akmods key is present.
+- **Arch, CachyOS, Debian, Ubuntu and other distributions** use `--manual`.
+  After booting a new kernel, install its matching headers and rerun the
+  installer with the same signing options. Keep the clone for this step.
+
+Run `./install.sh --help` for all flags, including `--no-sign`. The
+`sudo make module-install`, `sudo make hook-install` and
+`sudo make manual-install` wrappers accept `SECUREBOOT=1` for signing.
+`sudo make install` alone installs only the user tools and integration files.
 
 ## Uninstall
 
-```bash
-sudo make uninstall            # everything: kernel module (hook or manual),
-                               # userspace, units, modules-load.d. Also removes the
-                               # kernel-install hook + /usr/src/venator.
+If you set a [custom boot logo](08-boot-logo.md) or
+[disabled another power manager](06-power.md#other-power-managers), undo
+those changes first. From the repository directory run the following.
 
-# the same, and the venator group too:
+```bash
 sudo ./install.sh --uninstall
 ```
 
-Per-user state (`~/.config/venator/{profiles,keymap.json,animations,designs}`)
-is left alone. Remove it manually if you want a clean wipe.
+This removes the module, command, terminal interface, services, device
+rules, Fedora hook, staged sources and `venator` group. Signing keys and
+membership in `input` remain. Review whether you still need that membership.
+
+Your profiles, keymap, effects and cache remain in `~/.config/venator/`
+and `~/.cache/venator/`. Only use `sudo make purge` if you also want to
+**delete those personal files**. Back them up first.
