@@ -74,6 +74,10 @@ DEFAULT_PROFILE_NAME = "default"
 KEEPALIVE_INTERVAL_S = 30.0
 SCRIPT_PATH = str(Path(__file__).resolve())
 
+# Keep in step with MODULE_VERSION in kernel/venator-main.c and
+# PACKAGE_VERSION in kernel/dkms.conf.
+VERSION = "1.0"
+
 # --timeout default. 0 = no auto-limit (the natural behaviour for both
 # static and animation modes). Capped at 60 per the user-facing contract.
 # When >0 the worker exits after that many seconds. The exit semantics
@@ -3670,6 +3674,10 @@ def cmd_profile_delete(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="venator")
+    module = _read_first_line(Path("/sys/module/venator/version"))
+    p.add_argument("--version", action="version",
+                   version=f"venator {VERSION} (kernel module "
+                           f"{module or 'not loaded'})")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="show device state").set_defaults(func=cmd_status)

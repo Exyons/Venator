@@ -122,7 +122,6 @@ done
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo $0 ...)"
 
-VERSION=0.1.0
 PKG_NAME=venator
 KVER=$(uname -r)
 

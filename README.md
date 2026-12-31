@@ -6,10 +6,10 @@ laptops. It gives you full control of the per‑key RGB keyboard, the rear
 lightbar, power/thermal profiles, and battery health — from a CLI, a
 terminal UI, or systemd at login.
 
-> **Status:** actively developed and daily‑driven on a PH16‑71.
+> **Status:** v1.0 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
 > Keyboard RGB, rear lightbar, power profiles (with AC/battery policy &
-> live switching), battery health limit, fans/thermals, profiles and
-> boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
+> live switching), battery health limit, USB charging while off, custom boot
+> logo, fans/thermals, profiles and boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
 
 ![tui-screenshot](./assets/tui.png)
 
@@ -65,6 +65,8 @@ terminal UI, or systemd at login.
   `power-profiles-daemon`, `tuned`, `auto-cpufreq`, `system76-power`,
   and `tlp`.
 - **Battery health** — 80 % charge cap and calibration cycle.
+- **USB charging while off** — charge a phone from the laptop when it's
+  shut down, down to a battery level you choose.
 - **Custom boot logo** — your own image at power‑on.
 - **Restore at login** — your last keyboard + lightbar scheme and the
   right power profile come back automatically.
@@ -92,19 +94,20 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 
 **Tested on:**
 
-| Device   | OS        | Kernel                    | BIOS | Venator commit |
+| Device   | OS        | Kernel                    | BIOS | Tested version |
 | -------- | --------- | ------------------------- | ---- | -------------- |
-| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) |
-| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) |
+| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre‑release) |
+| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre‑release) |
 | PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 | [`63f4d08`](https://github.com/Exyons/Venator/commit/63f4d08) |
 | PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 | [`dc5d70c`](https://github.com/Exyons/Venator/commit/dc5d70c) |
 | PH16-71  | CachyOS   | `7.2.4-3-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
-| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
 
 Each row covers Venator as it was at that commit. Features added later weren't
-part of that test.
+part of that test. The pre‑release rows were tested just before the first public
+commit.
 
 ## Requirements
 
@@ -567,6 +570,16 @@ Also on the list: broader **model coverage**.
 - **Kernel headers missing:** `install.sh` aborts with a per-distro install
   hint. Install the headers for your *running* kernel (see
   [Dependencies](#dependencies)) and re-run.
+
+## Versions
+
+`venator --version` shows the installed version and the loaded kernel module's.
+If they differ, reload the module or reboot. Changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+For a release, update `VERSION` in `cli/venator`, `MODULE_VERSION` in
+`kernel/venator-main.c`, `PACKAGE_VERSION` in `kernel/dkms.conf` and the
+changelog, then tag the commit on `main` (`v1.0`, `v1.1`, …).
 
 ## Contributing
 
