@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Which key each of the keyboard's 128 cells belongs to.
+namespace venator_tui
+
+/// Empty when there is no usable keymap; the key grid is hidden then.
+pub struct Keymap { pub cells: Vec<(str, u64)> }
+
+pub fn parse_keymap(text: str) -> Keymap fails { std.json.Bad } {
+    let cells: Vec<(str, u64)> = []
+    let keys = std.json.Cursor.new(text).field("keys")?
+    while keys.next_field()? is .Some(f) {
+        let cell = f.value.as_u64()?
+        if cell >= CELLS { return Keymap { cells: [] } }
+        cells.push((f.key_str()?, cell))
+    }
+    Keymap { cells: move cells }
+}
+
+/// The user's own keymap, or the one that came with Venator.
+pub fn load_keymap(p: Paths) -> Keymap needs { std.sys.Fs } {
+    let files: Vec<str> = [std.path.join(p.config, "keymap.json")]
+    for dir in p.share { files.push(std.path.join(dir, "keymaps/ph16-71.json")) }
+    for file in files {
+        let text: Option<str> = try std.sys.Fs.read_text(file)
+        let .Some(t) = text else { continue }
+        let map = parse_keymap(t) ?? Keymap { cells: [] }
+        if !map.cells.is_empty() { return map }
+    }
+    Keymap { cells: [] }
+}

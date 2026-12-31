@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Battery screen: the charge as a picture, and the settings.
+namespace venator_tui
+
+/// A heading with a few words of explanation.
+priv fn section(mut v: tui.View<Action>, p: Palette, title: str, hint: str) {
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        heading(mut v, p, title)
+        v.text(hint, foreground: p.muted, background: p.bg)
+    }
+}
+
+priv fn chip_lines(mut v: tui.View<Action>, p: Palette, chips: Vec<Chip>, width: u16) {
+    for r in chip_rows(chips, width) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v => for i in r.0..r.1 { chip(mut v, p, chips[i]) } }
+    }
+}
+
+/// One value of a setting.
+priv fn setting_chip(a: App, what: Setting, value: u8, name: str) -> Chip {
+    Chip { key: "set-$name", label: name.clone(), on: a.setting(what) == .Some(value), action: .Set { what, value } }
+}
+
+priv fn info_of(b: Battery, key: str) -> str {
+    for i in b.info { if i.0 == key { return i.1.clone() } }
+    ""
+}
+
+/// Whether the charge limit has stopped the charging. The firmware stops at 80,
+/// and starts again a little below it.
+pub fn holding(b: Battery) -> bool { b.status == "Not charging" && b.limit == .Some(true) && (b.percent ?? 0) >= 75 }
+
+/// The digits and the percent sign, three dots wide and five high.
+const DIGITS: [[str; 5]; 11] = [
+    ["###", "# #", "# #", "# #", "###"], [" # ", "## ", " # ", " # ", "###"], ["###", "  #", "###", "#  ", "###"], ["###", "  #", "###", "  #", "###"]
+    ["# #", "# #", "###", "  #", "  #"], ["###", "#  ", "###", "  #", "###"], ["###", "#  ", "###", "# #", "###"], ["###", "  #", "  #", "  #", "  #"]
+    ["###", "# #", "###", "# #", "###"], ["###", "# #", "###", "  #", "###"], ["# #", "  #", " # ", "#  ", "# #"]
+]
+
+/// Whether a dot belongs to the number, `scale` pixels per dot.
+priv fn number_dot(n: u64, x: u64, y: u64, scale: u64) -> bool {
+    let digits: Vec<u64> = []
+    if n >= 100 { digits.push(n / 100 % 10) }
+    if n >= 10 { digits.push(n / 10 % 10) }
+    digits.push(n % 10)
+    digits.push(10)
+    let (col, row) = (x / scale, y / scale)
+    let i = col / 4
+    if i >= digits.len() || row >= 5 || col % 4 == 3 { return false }
+    DIGITS[digits[i]][row].byte(col % 4) == '#'
+}
+
+/// The colour of a charge.
+priv fn charge_colour(percent: u64) -> Rgb {
+    if percent <= 10 { Rgb { r: 255, g: 90, b: 80 } } else if percent <= 20 { Rgb { r: 240, g: 180, b: 60 } } else { Rgb { r: 46, g: 204, b: 113 } }
+}
+
+/// A pixel of the battery in a picture of `w` by `h` pixels, `.None` outside
+/// it. `limit` is where charging stops; `bright` is for a passing light.
+pub fn battery_pixel(w: u64, h: u64, x: u64, y: u64, percent: u64, limit: Option<u64>, bright: bool) -> Option<Rgb> {
+    let shell = Rgb { r: 92, g: 98, b: 114 }
+    if w < 8 || h < 4 { return .None }
+    // The contact at the right end.
+    let body = w - 2
+    if x >= body { return if y * 3 >= h && y * 3 < h * 2 { .Some(shell) } else { .None } }
+    let edge = x == 0 || x == body - 1 || y == 0 || y == h - 1
+    let corner = (x == 0 || x == body - 1) && (y == 0 || y == h - 1)
+    if corner { return .None }
+    let inside = body - 2
+    let full = std.num.min(100, percent)
+    let lit = inside * full / 100
+    if limit is .Some(at) { if x == 1 + inside * at / 100 && x <= inside && (y < 3 || y + 3 >= h) { return .Some(WHITE) } }
+    if edge { return .Some(shell) }
+    let on = x - 1 < lit
+    // The number, dark on the light part and light on the dark one.
+    let scale = std.num.max(1, (h - 2) / 6)
+    let tall = 5 * scale
+    if h >= tall + 2 && inside > 16 * scale + 4 {
+        let (left, above) = (2 + scale, (h - tall) / 2)
+        if x >= left && y >= above && number_dot(percent, x - left, y - above, scale) { return .Some(if on { Rgb { r: 8, g: 22, b: 14 } } else { WHITE }) }
+    }
+    if !on { return .Some(Rgb { r: 24, g: 26, b: 34 }) }
+    let c = charge_colour(full)
+    let shade = mix(mix(c, BLACK, 110), c, (x * 256 / std.num.max(1, lit)).to_u32())
+    .Some(if bright { mix(shade, WHITE, 50) } else { shade })
+}
+
+priv fn paint_battery(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    let w = area.w.to_u64()
+    let b = a.hw.battery
+    let percent = (b.percent ?? 0).to_u64()
+    let limit: Option<u64> = if b.limit == .Some(true) { .Some(80) } else { .None }
+    for row in 0..h {
+        let y = top + row.to_i64()
+        if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w {
+            put_pair(mut g, area.x.to_u64() + x, y.to_u64(), battery_pixel(w, h * 2, x, row * 2, percent, limit, false)
+                battery_pixel(w, h * 2, x, row * 2 + 1, percent, limit, false), ground_of(a.prefs.theme))
+        }
+    }
+}
+
+/// Millionths of an ampere-hour or watt-hour as text, `.None` if unknown.
+priv fn capacity(b: Battery) -> Option<str> {
+    for kind in [("charge", "Ah"), ("energy", "Wh")] {
+        let now: Option<u64> = try std.text.parse_u64(info_of(b, "${kind.0}_full"))
+        let new: Option<u64> = try std.text.parse_u64(info_of(b, "${kind.0}_full_design"))
+        if now is .Some(n) { if new is .Some(m) { if n >= 100_000 && m >= n && m < 1_000_000_000 {
+            return .Some("holds ${n / 1_000_000}.${n / 100_000 % 10} of ${m / 1_000_000}.${m / 100_000 % 10} ${kind.1}")
+        } } }
+    }
+    .None
+}
+
+/// The battery's state in words.
+priv fn condition_words(b: Battery) -> str {
+    let words: str = ""
+    if b.percent is .Some(n) { words.push("$n%") }
+    let doing = if holding(b) { "holding at the 80% limit, not charging" } else { std.text.lower(b.status) }
+    if !doing.is_empty() { words.push(if words.is_empty() { doing.clone() } else { ", $doing" }) }
+    words
+}
+
+priv fn condition(a: App, mut v: tui.View<Action>, p: Palette, width: u16, rows: u16) {
+    let b = a.hw.battery
+    if b.percent is .None && b.status.is_empty() {
+        v.text("No battery found.", foreground: p.fg, background: p.bg)
+        return
+    }
+    if b.percent.is_some() && v.color_depth() != .Mono {
+        v.canvas("battery", tag: TAG_BATTERY, width: .Fill, height: .fixed(rows), background: p.bg)
+        if rows > 4 { gap(mut v) }
+    }
+    let made: Vec<str> = []
+    for key in ["manufacturer", "model_name", "technology"] {
+        let value = info_of(b, key)
+        if !value.is_empty() { made.push(move value) }
+    }
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        v.text_untrusted(condition_words(b), foreground: p.fg, background: p.bg, bold: true)
+        v.spacer(.Fill, .fixed(1))
+        v.text_untrusted(std.text.join(made, " "), foreground: p.muted, background: p.bg)
+    }
+    let cycles = info_of(b, "cycle_count")
+    let counted = !cycles.is_empty() && cycles != "0"
+    let health = battery_health(b.info)
+    if health is .Some(n) {
+        let after: str = capacity(b) ?? ""
+        if counted { after.push(if after.is_empty() { "$cycles charge cycles" } else { ", $cycles charge cycles" }) }
+        if rows > 4 { gap(mut v) }
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            v.text("Health", foreground: p.muted, background: p.bg, width: .fixed(8))
+            let room = std.text.str_width(after) + 16
+            let track = if width.to_u64() > room { width.to_u64() - room } else { 1 }
+            let (on, off) = ("", "")
+            // Too short to tell anything.
+            if track < 10 { track = 0 }
+            for i in 0..track { if i < track * n / 100 { on.push("━") } else { off.push("━") } }
+            v.rich { mut v =>
+                v.span(on, foreground: p.fg, background: p.bg)
+                v.span(off, foreground: p.line, background: p.bg)
+            }
+            v.text("  $n%", foreground: p.fg, background: p.bg, bold: true)
+            v.spacer(.Fill, .fixed(1))
+            v.text(after, foreground: p.muted, background: p.bg)
+        }
+    } else if counted {
+        v.text_untrusted("$cycles charge cycles", foreground: p.muted, background: p.bg)
+    }
+}
+
+/// The space between a heading and what belongs to it, if there is room.
+priv fn inner_gap(mut v: tui.View<Action>, roomy: bool) { if roomy { gap(mut v) } }
+
+priv fn limit_part(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    section(mut v, p, "Charge limit", "80% makes the battery last longer")
+    inner_gap(mut v, roomy)
+    segments(mut v, p, [setting_chip(a, .Limit, 1, "Stop at 80%"), setting_chip(a, .Limit, 0, "Charge to 100%")], width)
+}
+
+priv fn usb_part(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    section(mut v, p, "USB charging while off", if width < 56 { "port with a battery" } else { "the port marked with a battery" })
+    inner_gap(mut v, roomy)
+    segments(mut v, p, [
+        setting_chip(a, .UsbCharging, 0, "Off"), setting_chip(a, .UsbCharging, 30, "Until 30%")
+        setting_chip(a, .UsbCharging, 20, "Until 20%"), setting_chip(a, .UsbCharging, 10, "Until 10%")
+    ], width)
+}
+
+pub fn battery(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    let room = body_rows(a)
+    let roomy = room >= 28
+    let gaps: u64 = if roomy { 2 } else { 1 }
+    let tall: u64 = if roomy { 7 } else if room >= 18 { 4 } else { 3 }
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        condition(a, mut v, p, width, tall.to_u16())
+        let (has_limit, has_usb) = (a.setting(.Limit).is_some(), a.setting(.UsbCharging).is_some())
+        if has_limit || has_usb { for _ in 0..gaps { gap(mut v) } }
+        if has_limit && has_usb {
+            halves(mut v, width, gaps, { mut v, w: u16 => limit_part(a, mut v, p, w, roomy) }, { mut v, w: u16 => usb_part(a, mut v, p, w, roomy) })
+        } else if has_limit { limit_part(a, mut v, p, width, roomy) } else if has_usb { usb_part(a, mut v, p, width, roomy) }
+        if a.setting(.Calibration).is_some() {
+            for _ in 0..gaps { gap(mut v) }
+            calibration_part(a, mut v, p, width, roomy, curve_rows(room, battery_used(a, width, tall, roomy, v.color_depth() == .Mono), roomy))
+        }
+    }
+}
+
+/// The rows of everything but the calibration's picture.
+priv fn battery_used(a: App, width: u16, tall: u64, roomy: bool, mono: bool) -> u64 {
+    let b = a.hw.battery
+    let (inner, gaps): (u64, u64) = if roomy { (1, 2) } else { (0, 1) }
+    let used: u64 = 1
+    if b.percent.is_some() && !mono { used += tall + inner }
+    if battery_health(b.info).is_some() { used += 1 + inner } else if !info_of(b, "cycle_count").is_empty() { used += 1 }
+    let settings: u64 = 0
+    for has in [a.setting(.Limit).is_some(), a.setting(.UsbCharging).is_some()] { if has { settings += 1 } }
+    let lines = if width >= TWO_COLUMNS { std.num.min(1, settings) } else { settings }
+    // Each has a heading and its choices; the calibration a heading and a button.
+    used + (lines + 1) * (gaps + 2 + inner)
+}

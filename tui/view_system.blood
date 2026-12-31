@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The System screen: theme, keyboard timeout, LCD overdrive, boot logo and
+// versions.
+namespace venator_tui
+
+/// Themes beside each other.
+const THEMES_PER_ROW: u64 = 4
+const TIMEOUTS: [u8; 6] = [0, 5, 10, 20, 30, 60]
+
+priv fn timeout_chips(a: App, width: u16) -> Vec<Chip> {
+    let chips: Vec<Chip> = []
+    let known = false
+    for s in TIMEOUTS {
+        if s == a.prefs.timeout { known = true }
+        chips.push(Chip { key: "timeout-$s", label: if s == 0 { if width < 108 { "Default" } else { "Keyboard decides" } } else { "$s s" }, on: s == a.prefs.timeout, action: .Timeout { seconds: s } })
+    }
+    // Set in the file by hand.
+    let mine = a.prefs.timeout
+    if !known { chips.push(Chip { key: "timeout-own", label: "$mine s", on: true, action: .Timeout { seconds: mine } }) }
+    chips
+}
+
+/// A small window in a theme's colours.
+priv fn paint_theme(a: App, i: u64, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    if i >= THEMES.len() { return }
+    let kind = THEMES[i].0
+    let own = kind == .Terminal
+    let t = tones(kind)
+    let ground = if own { terminal.Color.Default } else { ink(mix(t.bg, t.raised, 160)) }
+    let bright = if own { terminal.Color.Default } else { ink(t.fg) }
+    let quiet = if own { terminal.Color.Ansi { idx: 8 } } else { ink(readable(t.dim, mix(t.bg, t.raised, 160))) }
+    let accent = if own { terminal.Color.Ansi { idx: 9 } } else { ink(t.accent) }
+    let w = area.w.to_u64()
+    for row in 0..h {
+        let y = top + row.to_i64()
+        if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w {
+            // Half a row apart from the lower ones.
+            let high = if h > 2 { "▄" } else { "▀" }
+            let (text, colour) = if row == 0 && x >= 1 && x < 5 { (high, accent) } else if row == 0 && x >= 6 && x + 1 < w && x % 5 != 0 { (high, quiet) } else if row + 1 == h && x >= 1 && x < w / 2 {
+                ("▀", accent)
+            } else if row + 1 == h && x > w / 2 && x + 1 < w { ("▀", quiet) } else { (" ", bright) }
+            let _ = terminal.put_str(mut g, area.x.to_u64() + x, y.to_u64(), text, plain(colour, ground, 0))
+        }
+    }
+}
+
+priv fn theme_tiles(a: App, mut v: tui.View<Action>, p: Palette, width: u16, tall: u16) {
+    if v.color_depth() == .Mono {
+        let chips: Vec<Chip> = []
+        for t in THEMES { chips.push(Chip { key: "theme-${t.0.name()}", label: t.1.clone(), on: a.prefs.theme == t.0, action: .Theme { kind: t.0 } }) }
+        chip_lines(mut v, p, chips, width)
+        return
+    }
+    let between: u16 = if width < 70 { 1 } else { 2 }
+    for line in 0..lines_for(THEMES.len(), THEMES_PER_ROW) {
+        if line > 0 && tall > 0 { gap(mut v) }
+        v.row(width: .Fill, height: .Hug, gap: between.to_u8()) { mut v =>
+            for n in 0..THEMES_PER_ROW {
+                let i = line * THEMES_PER_ROW + n
+                let each = share(width + between, THEMES_PER_ROW, n) - between
+                v.col(width: .fixed(each), height: .Hug) { mut v =>
+                    let (kind, name) = THEMES[i]
+                    if tall > 0 { v.canvas("theme-picture-$i", tag: TAG_THEME + i.to_u32(), width: .Fill, height: .fixed(tall), background: p.bg) }
+                    // The first word is enough where there is little room.
+                    let short = name[..name.find(" ") ?? name.len()].clone()
+                    // Each in its own colours.
+                    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                        wide_choice(mut v, palette(kind), Chip { key: "theme-${kind.name()}", label: name.clone(), on: a.prefs.theme == kind, action: .Theme { kind } }, if name.len() + 2 > each.to_u64() { short } else { name.clone() }, each)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One step of the way to a new logo.
+priv fn step(mut v: tui.View<Action>, p: Palette, n: str, text: str, more: str) {
+    for i in 0..2 {
+        let words = if i == 0 { text } else { more }
+        if words.is_empty() { continue }
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            v.text(if i == 0 { n } else { "" }, foreground: p.accent, background: p.bg, width: .fixed(3), bold: true)
+            v.text(words, foreground: if i == 0 { p.fg } else { p.muted }, background: p.bg)
+        }
+    }
+}
+
+/// Asks for the image, and says what happens then.
+priv fn logo_guide(a: App, typed: str, mut v: tui.View<Action>, p: Palette) {
+    let width = std.num.min(content_width(a), 72)
+    let roomy = a.rows >= 24
+    v.overlay("logo-guide", width: .fixed(width), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, if roomy { 1 } else { 0 })) { mut v =>
+        heading(mut v, p, "Choose a boot logo")
+        gap(mut v)
+        step(mut v, p, "1", "Drag the image file into this window,", "or type its path (JPEG, PNG, GIF, BMP, WebP).")
+        if roomy { gap(mut v) }
+        v.row(width: .Fill, height: .fixed(1), background: p.line) { mut v =>
+            v.text(" ", foreground: p.fg, background: p.line)
+            if typed.is_empty() {
+                v.text("▏", foreground: p.fg, background: p.line)
+                v.text("~/Pictures/logo.png", foreground: p.muted, background: p.line)
+            } else {
+                v.text_untrusted("$typed▏", foreground: p.fg, background: p.line, cut: .Left)
+            }
+        }
+        gap(mut v)
+        step(mut v, p, "2", "Press Enter. Venator checks the image first,", "and offers to shrink it if it is too large.")
+        if roomy { gap(mut v) }
+        step(mut v, p, "3", "Type your password when the terminal asks.", "You see the logo the next time you switch on.")
+        gap(mut v)
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            action_chip(mut v, p, Chip { key: "logo-check", label: "Check the image", on: !typed.trim().is_empty(), action: .Submit })
+            action_chip(mut v, p, Chip { key: "logo-cancel", label: "Cancel", on: false, action: .Cancel })
+            v.text("Esc cancels too", foreground: p.muted, background: p.bg)
+        }
+    }
+}
+
+priv fn light_part(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    section(mut v, p, "Keyboard light off after", "with no key pressed")
+    inner_gap(mut v, roomy)
+    segments(mut v, p, timeout_chips(a, width), width)
+}
+
+priv fn overdrive_part(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    section(mut v, p, "LCD overdrive", "sharper motion, slight ghosting")
+    inner_gap(mut v, roomy)
+    segments(mut v, p, [setting_chip(a, .Overdrive, 0, "Off"), setting_chip(a, .Overdrive, 1, "On")], width)
+}
+
+priv fn version_part(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
+    if !roomy {
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            heading(mut v, p, "Versions")
+            v.text("Interface $VERSION", foreground: p.muted, background: p.bg)
+            if a.version is .Some(text) { v.text_untrusted("Command $text", foreground: p.muted, background: p.bg) }
+        }
+        return
+    }
+    heading(mut v, p, "Versions")
+    gap(mut v)
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "Interface")
+        v.text(VERSION, foreground: p.fg, background: p.bg)
+    }
+    if a.version is .Some(text) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            label(mut v, p, "Command")
+            v.text_untrusted(text, foreground: p.fg, background: p.bg)
+        }
+    }
+}
+
+pub fn system(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    let room = body_rows(a)
+    // One below the other the parts need more rows.
+    let roomy = room >= (if width >= TWO_COLUMNS { 24 } else { 36 })
+    let (inner, gaps): (u64, u64) = if roomy { (1, 2) } else { (0, 1) }
+    let tall: u64 = if roomy { 4 } else if room >= 22 { 3 } else if room >= 20 { 2 } else if room >= 18 { 1 } else { 0 }
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        section(mut v, p, "Theme", "of this window")
+        inner_gap(mut v, roomy)
+        theme_tiles(a, mut v, p, width, tall.to_u16())
+        // What this machine has, two beside each other.
+        let (has_kb, has_lcd) = (a.kb.is_some(), a.setting(.Overdrive).is_some())
+        if has_kb || has_lcd { for _ in 0..gaps { gap(mut v) } }
+        if has_kb && has_lcd {
+            halves(mut v, width, gaps, { mut v, w: u16 => light_part(a, mut v, p, w, roomy) }, { mut v, w: u16 => overdrive_part(a, mut v, p, w, roomy) })
+        } else if has_kb { light_part(a, mut v, p, width, roomy) } else if has_lcd { overdrive_part(a, mut v, p, width, roomy) }
+        for _ in 0..gaps { gap(mut v) }
+        if a.hw.boot_logo {
+            // What the other parts leave is for the logo's picture.
+            let wide = width >= TWO_COLUMNS
+            let settings: u64 = if has_kb && has_lcd && !wide { 2 } else if has_kb || has_lcd { 1 } else { 0 }
+            let used = 1 + inner + 2 * (tall + 1) + (if tall > 0 { 1 } else { 0 }) + settings * (gaps + 2 + inner) + gaps + 1 + inner
+            if !wide { used += gaps + (if roomy { 4 } else { 1 }) }
+            let spare = if room > used { room - used } else { 0 }
+            halves(mut v, width, gaps, { mut v, w: u16 => logo_part(a, mut v, p, roomy, boot_rows(a, w, spare)) }, { mut v, _w: u16 => version_part(a, mut v, p, roomy) })
+        } else { version_part(a, mut v, p, roomy) }
+    }
+}

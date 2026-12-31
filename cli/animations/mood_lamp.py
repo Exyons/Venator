@@ -7,6 +7,7 @@ import colorsys
 NAME = "mood_lamp"
 DESCRIPTION = "All keys same pastel colour; hue drifts slowly"
 FPS = 10
+PREVIEW = [(255, 115, 115), (255, 255, 115), (115, 255, 115), (115, 255, 255), (115, 115, 255), (255, 115, 255)]
 
 CYCLE_PERIOD = 60.0   # seconds for one full hue cycle
 SATURATION   = 0.55

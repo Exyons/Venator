@@ -6,12 +6,14 @@ laptops. It gives you full control of the per‑key RGB keyboard, the rear
 lightbar, power/thermal profiles, and battery health — from a CLI, a
 terminal UI, or systemd at login.
 
-> **Status:** v1.0 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
+> **Status:** v1.1 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
 > Keyboard RGB, rear lightbar, power profiles (with AC/battery policy &
 > live switching), battery health limit, USB charging while off, custom boot
 > logo, fans/thermals, profiles and boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
 
-![tui-screenshot](./assets/tui.png)
+![The Lights screen of the terminal interface](./assets/tui.png)
+
+![The Keyboard screen, where single keys can be coloured](./assets/tui-keyboard.png)
 
 ---
 
@@ -70,8 +72,8 @@ terminal UI, or systemd at login.
 - **Custom boot logo** — your own image at power‑on.
 - **Restore at login** — your last keyboard + lightbar scheme and the
   right power profile come back automatically.
-- **CLI + TUI, one brain** — the CLI and the Textual TUI drive the same
-  logic; sysfs stays canonical.
+- **CLI + TUI, one brain** — the terminal interface sets colours live and
+  leaves everything else to the CLI; sysfs stays canonical.
 - **Survives kernel upgrades** — on Fedora a `kernel-install` hook
   rebuilds and re‑signs the module on every new kernel (on Arch/CachyOS,
   re-run the installer after an upgrade).
@@ -104,6 +106,7 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 | PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1, [`d5420f9`](https://github.com/Exyons/Venator/commit/d5420f9) |
 
 Each row covers Venator as it was at that commit. Features added later weren't
 part of that test. The pre‑release rows were tested just before the first public
@@ -138,7 +141,9 @@ Kernel headers for your **running** kernel plus a C toolchain:
 ### Runtime (CLI + TUI)
 
 - `python3` — the CLI uses the **standard library only**, nothing else needed.
-- Optional `python3-textual` — the terminal UI (`venator tui`).
+- The terminal UI (`venator tui`) needs no packages, but a 64‑bit Intel or AMD
+  processor and glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35 or
+  later). `curl` or `wget` downloads it during installation.
 - Optional `python3-pillow` — image painting (`venator rgb image`).
 
 ### Secure Boot (only with `--secureboot`)
@@ -165,6 +170,12 @@ kernel module, creates the `venator` group, and enables the user services — al
 in one shot. **Auto-detection covers Fedora, Arch, and Debian families** — just
 run `sudo ./install.sh`. On **any other distro**, run `sudo ./install.sh
 --manual` for the universal one-shot build.
+
+The terminal UI is downloaded ready‑made from this version's
+[release](https://github.com/Exyons/Venator/releases) and installed only if its
+checksum matches the one in this repository. If you have [Blood](https://github.com/anomalyco/blood)
+0.0.28, it is built from source instead. If neither works, the rest still
+installs and every setting works as a command, only `venator tui` is missing.
 
 **The module is built unsigned by default** (non-Secure Boot). If you run Secure
 Boot, add `--secureboot` — see [With Secure Boot](#with-secure-boot) below.
@@ -290,10 +301,21 @@ still work too: `sudo make uninstall` ≈ `./install.sh --uninstall`.)
 venator tui
 ```
 
-A [Textual](https://textual.textualize.io/) UI with a live keyboard
-preview and tabs for **Home / Keyboard / Power / Battery / Lightbar /
-Unified**. Every tab scrolls, the Power tab is split into power controls
-(left) and live fans/temps (right).
+Use the mouse or the keyboard. Colours change on the laptop while you drag.
+
+| Key | Screen | What it does |
+|-----|--------|--------------|
+| `1` | Lights | Colour, effect and brightness of the keyboard, the lightbar or one of its zones |
+| `2` | Keyboard | Colour single keys: click them, drag over several, or type their names |
+| `3` | Scenes | Themes for both lights, designs, animations and saved profiles |
+| `4` | Power | Modes for charger and battery, fans, temperatures, other power managers |
+| `5` | Battery | 80 % limit, calibration, USB charging while off |
+| `6` | Disk | Health, temperature and space of your disks (needs `udisks2`) |
+| `7` | System | Boot logo, display overdrive, keyboard timeout, versions |
+
+`t` changes the theme, `?` lists all keys and `q` quits. It works from 60×20
+characters up, also in terminals with 256 colours or none. In kitty and Ghostty
+the boot logo is shown as a real picture.
 
 ### Keyboard RGB
 
@@ -348,10 +370,8 @@ Drop a file into your config dir and it is picked up automatically:
 - animations → `~/.config/venator/animations/` (`.py`)
 
 They then appear under `venator rgb design --list` / `venator rgb animate
---list`. In the **TUI** they show up as buttons on the Keyboard tab's
-*Designs* / *Animations* sub‑tabs; press **Refresh** (or `Ctrl‑R`) to
-rescan after adding a file. A user file that shares a name with a shipped
-one wins.
+--list`, and on the **Scenes** screen of the terminal UI. A user file that
+shares a name with a shipped one wins.
 
 Both use one contract: a `render(t, num_cells, keymap)` that returns
 `num_cells * 3` bytes, one R,G,B triplet per cell (128 cells on the
@@ -466,6 +486,8 @@ moment you plug or unplug — no need to wait for the next login.
 venator battery info
 venator battery limit 80          # cap charge at 80% (extends pack life)
 venator battery limit off         # back to 100%
+venator battery calibrate on      # charge, drain and charge again (hours)
+venator battery calibrate off     # when it is full again
 ```
 
 ### USB charging while off
@@ -498,7 +520,7 @@ venator profile list
 flowchart LR
     subgraph Userspace
       CLI[venator CLI]
-      TUI[Textual TUI]
+      TUI[Terminal UI]
     end
     subgraph Kernel
       MOD[venator.ko]
@@ -509,6 +531,7 @@ flowchart LR
       ACER[mainline acer-wmi]
     end
 
+    TUI -->|everything but live colours| CLI
     CLI & TUI --> SYSFS[/sys/class/venator/*\n/sys/firmware/acpi/platform_profile/]
     SYSFS --> MOD
     MOD -->|HID reports| HID
@@ -533,11 +556,12 @@ sysfs ABI is documented in [`docs/sysfs.md`](docs/sysfs.md).
 install.sh       OS-aware kernel-module installer (build/sign/install/uninstall)
 kernel/          out-of-tree module (HID + WMBH/WMBE) + DKMS config
 cli/             venator — the CLI (stdlib Python); designs/, animations/, keymaps/
-tui/             Textual TUI (tui.py) + shared client library (client.py)
+tui/             terminal UI, written in Blood
 systemd/         restore-at-login, powerwatch, and perms units
 udev/            group-based sysfs permissions
 modules-load.d/  auto-load the module at boot
-packaging/fedora Fedora kernel-install hook (99-venator.install) used by install.sh
+packaging/       installs the terminal UI, builds it for a release, and the
+                 Fedora kernel-install hook (fedora/99-venator.install)
 docs/            sysfs.md, INSTALL.md, MODELS.md
 ```
 
@@ -545,7 +569,12 @@ docs/            sysfs.md, INSTALL.md, MODELS.md
 
 Planned / wanted — contributions very welcome:
 
-1. **Hosted documentation wiki** — move the deep docs to a browsable web
+1. **Fan control** — automatic, maximum, or a speed for each fan.
+2. **Keyboard extras** — the 30‑second backlight timeout and the heartbeat
+   effect.
+3. **To investigate** — discrete‑GPU‑only mode, Windows key lock and CoolBoost.
+   Acer's app has them; support on the PH16‑71 isn't confirmed yet.
+4. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.
@@ -570,6 +599,9 @@ Also on the list: broader **model coverage**.
 - **Kernel headers missing:** `install.sh` aborts with a per-distro install
   hint. Install the headers for your *running* kernel (see
   [Dependencies](#dependencies)) and re-run.
+- **`venator tui` says that the interface isn't installed:** it couldn't be
+  downloaded or can't run on this system; the installer says which. With an
+  internet connection, run `sudo ./install.sh` again.
 
 ## Versions
 
@@ -577,9 +609,17 @@ Also on the list: broader **model coverage**.
 If they differ, reload the module or reboot. Changes are listed in
 [`CHANGELOG.md`](CHANGELOG.md).
 
-For a release, update `VERSION` in `cli/venator`, `MODULE_VERSION` in
-`kernel/venator-main.c`, `PACKAGE_VERSION` in `kernel/dkms.conf` and the
-changelog, then tag the commit on `main` (`v1.0`, `v1.1`, …).
+For a release:
+
+1. Update `VERSION` in `cli/venator` and `tui/settings.blood`, `version`
+   in `tui/package.blood`, `MODULE_VERSION` in `kernel/venator-main.c`,
+   `PACKAGE_VERSION` in `kernel/dkms.conf` and the changelog.
+2. Run `./packaging/build-release.sh`. It needs Blood 0.0.28, builds the
+   terminal UI in `dist/` and writes its checksum to
+   `packaging/venator-tui.sha256`. Commit that file.
+3. Tag the commit on `main` (`v1.0`, `v1.1`, …) and publish a GitHub release
+   for that tag with `dist/venator-tui-x86_64` from that same run. Until then
+   the installer can't download the terminal UI for that version.
 
 ## Contributing
 
@@ -588,6 +628,16 @@ designs/animations, and anything on the [Roadmap](#roadmap). The kernel
 module is **GPL‑2.0**, so kernel contributions must be GPL‑2.0
 compatible. Keep the CLI dependency‑free (stdlib only) so it runs
 anywhere.
+
+Checks that need no hardware and change nothing on your system:
+
+```bash
+./packaging/test-install-tui.sh            # installing the terminal UI
+cd tui                                     # the rest needs Blood 0.0.28
+blood test && blood lint
+blood build venator_tui.main --release -o build/venator-tui
+python3 tests/cli.py && python3 tests/terminal.py
+```
 
 ## Credits
 

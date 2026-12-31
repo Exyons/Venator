@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+priv fn rgb(text: str) -> Rgb { parse_rgb(text) ?? BLACK }
+
+test "round trip" {
+    let keep = Hsv { h: 0.0, s: 0.0, v: 0.0 }
+    for text in ["#c800ff", "#00ff80", "#ff0000", "#123456", "#ffffff", "#000000", "#010203", "#fffefd"] {
+        assert hsv_to_rgb(hsv_from_rgb(rgb(text), keep)).hex() == text
+    }
+}
+
+test "every hue and level comes back" {
+    let keep = Hsv { h: 0.0, s: 0.0, v: 0.0 }
+    let wrong: u64 = 0
+    let r: u64 = 0
+    while r < 256 {
+        let g: u64 = 0
+        while g < 256 {
+            let c = Rgb { r: r.to_u8(), g: g.to_u8(), b: ((r * 7 + g * 3) % 256).to_u8() }
+            if hsv_to_rgb(hsv_from_rgb(c, keep)) != c { wrong += 1 }
+            g += 5
+        }
+        r += 5
+    }
+    assert wrong == 0
+}
+
+test "hue survives grey and black" {
+    let keep = Hsv { h: 280.0, s: 0.75, v: 1.0 }
+    let white = hsv_from_rgb(rgb("#ffffff"), keep)
+    assert white.h == 280.0 && white.s == 0.0 && white.v == 1.0
+    let black = hsv_from_rgb(BLACK, keep)
+    assert black.h == 280.0 && black.s == 0.75 && black.v == 0.0
+}
+
+test "out of range hues and levels are safe" {
+    assert hsv_to_rgb(Hsv { h: 360.0, s: 1.0, v: 1.0 }).hex() == "#ff0000"
+    assert hsv_to_rgb(Hsv { h: 0.0, s: 2.0, v: 9.0 }).hex() == "#ff0000"
+    assert hsv_to_rgb(Hsv { h: 0.0, s: -1.0, v: -1.0 }).hex() == "#000000"
+}
+
+test "accent is readable" {
+    let bg = rgb("#111214")
+    for text in ["#0000ff", "#000000", "#200000", "#c800ff"] {
+        assert contrast(readable(rgb(text), bg), bg) >= 4.5
+    }
+    // Already readable colours are left alone.
+    assert readable(rgb("#00ff80"), bg).hex() == "#00ff80"
+}

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The logo the firmware drew at the last start. Linux keeps a copy of it that
+// everybody can read, unlike the file on the EFI partition.
+namespace venator_tui
+
+const TAG_BOOT: u32 = 142
+/// Enough to be sharp at the size it is shown in.
+const LOGO_DOTS: u64 = 480
+const LOGO_LARGEST: u64 = 8_192
+/// Darker than this is taken for black.
+const LOGO_DARK: u64 = 24
+
+@derive(Eq)
+pub struct Picture {
+    /// The size it was drawn in.
+    pub w: u64
+    pub h: u64
+    /// The smaller copy kept here, without black edges.
+    pub cols: u64
+    pub rows: u64
+    pub dots: Vec<Rgb>
+}
+
+priv fn little(data: [u8], at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes { n = n * 256 + data[at + bytes - 1 - i].to_u64() }
+    n
+}
+
+/// Where the dots are in a BMP.
+@derive(Copy)
+priv struct Bmp {
+    from: u64
+    line: u64
+    step: u64
+    h: u64
+    down: bool
+}
+
+pub fn Bmp.dot(p: Bmp, data: [u8], x: u64, y: u64) -> Rgb {
+    let at = p.from + (if p.down { y } else { p.h - 1 - y }) * p.line + x * p.step
+    Rgb { r: data[at + 2], g: data[at + 1], b: data[at] }
+}
+
+/// Reads an unpacked BMP with 24 or 32 bits, which is what firmware has.
+/// `.None` for anything else.
+pub fn parse_bmp(data: [u8]) -> Option<Picture> {
+    if data.len() < 54 || data[0] != 0x42 || data[1] != 0x4d { return .None }
+    let (from, w, tall) = (little(data, 10, 4), little(data, 18, 4), little(data, 22, 4))
+    let (bits, packing) = (little(data, 28, 2), little(data, 30, 4))
+    // A negative height is for a picture that starts at the top.
+    let down = tall >= 2_147_483_648
+    let h = if down { 4_294_967_296 - tall } else { tall }
+    if w == 0 || h == 0 || w > LOGO_LARGEST || h > LOGO_LARGEST || packing != 0 || (bits != 24 && bits != 32) { return .None }
+    let step = bits / 8
+    let line = (w * step + 3) / 4 * 4
+    if from < 54 || data.len() < from + line * h { return .None }
+    let layout = Bmp { from, line, step, h, down }
+    // Most of the picture is often black. What isn't is all that counts.
+    let (left, right, above, below): (u64, u64, u64, u64) = (w, 0, h, 0)
+    let brightest: u64 = 0
+    for y in 0..h { for x in 0..w {
+        let c = layout.dot(data, x, y)
+        let most = std.num.max(c.r, std.num.max(c.g, c.b)).to_u64()
+        brightest = std.num.max(brightest, most)
+        if most >= LOGO_DARK {
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            above = std.num.min(above, y)
+            below = std.num.max(below, y + 1)
+        }
+    } }
+    if right <= left {
+        left = 0
+        right = w
+        above = 0
+        below = h
+    } else {
+        let edge = (right - left) / 16 + 1
+        left -= std.num.min(left, edge)
+        above -= std.num.min(above, edge)
+        right = std.num.min(w, right + edge)
+        below = std.num.min(h, below + edge)
+    }
+    let (wide, high) = (right - left, below - above)
+    let longest = std.num.max(wide, high)
+    let cols = if longest <= LOGO_DOTS { wide } else { std.num.max(1, wide * LOGO_DOTS / longest) }
+    let rows = if longest <= LOGO_DOTS { high } else { std.num.max(1, high * LOGO_DOTS / longest) }
+    // An animation can start dark, and only its first picture is kept.
+    let gain: u64 = if brightest >= LOGO_DARK && brightest < 230 { 230 * 256 / brightest } else { 256 }
+    let dots: Vec<Rgb> = Vec.with_capacity(cols * rows)
+    for row in 0..rows { for col in 0..cols {
+        // The average of all that falls together.
+        let (r, g, b, n): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for y in (row * high / rows)..std.num.max(row * high / rows + 1, (row + 1) * high / rows) {
+            for x in (col * wide / cols)..std.num.max(col * wide / cols + 1, (col + 1) * wide / cols) {
+                let c = layout.dot(data, left + x, above + y)
+                r += c.r.to_u64()
+                g += c.g.to_u64()
+                b += c.b.to_u64()
+                n += 1
+            }
+        }
+        dots.push(Rgb { r: (r * gain / 256 / n).to_u8(), g: (g * gain / 256 / n).to_u8(), b: (b * gain / 256 / n).to_u8() })
+    } }
+    .Some(Picture { w, h, cols, rows, dots: move dots })
+}
+
+/// The colour at `x`, `y` when it is drawn `w` by `h`.
+pub fn Picture.dot(p: Picture, x: u64, y: u64, w: u64, h: u64) -> Rgb {
+    let (r, g, b, n): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for row in (y * p.rows / h)..std.num.max(y * p.rows / h + 1, (y + 1) * p.rows / h) {
+        for col in (x * p.cols / w)..std.num.max(x * p.cols / w + 1, (x + 1) * p.cols / w) {
+            let c = p.dots[row * p.cols + col]
+            r += c.r.to_u64()
+            g += c.g.to_u64()
+            b += c.b.to_u64()
+            n += 1
+        }
+    }
+    Rgb { r: (r / n).to_u8(), g: (g / n).to_u8(), b: (b / n).to_u8() }
+}
+
+pub fn read_boot_logo(p: Paths) -> Option<Picture> needs { std.sys.Fs } {
+    let data: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join(p.sys, "firmware/acpi/bgrt/image"))
+    let .Some(bytes) = data else { return .None }
+    parse_bmp(bytes)
+}
+
+/// The columns a 16:10 screen of so many rows needs, with its edges.
+pub fn screen_columns(rows: u64, aspect: f32) -> u16 {
+    if rows < 2 { return 0 }
+    (std.f32.round((rows * 2 - 3).to_f32() * 0.8 * aspect) + 4.0).to_u16()
+}
+
+/// A pixel of a laptop's screen showing the logo, in a picture of `w` by `h`
+/// pixels. `.None` outside it. `part` counts parts of a pixel, `parts` in each.
+pub fn screen_pixel(logo: Option<Picture>, ground: Rgb, aspect: f32, parts: u64, w: u64, h: u64, part: u64, y: u64) -> Option<Rgb> {
+    let x = part / parts
+    if w < 8 || h < 6 || x >= w || y >= h { return .None }
+    // The body below it, seen from the front.
+    if y == h - 1 { return .Some(mix(ground, WHITE, 60)) }
+    if x == 0 || x == w - 1 { return .None }
+    if x == 1 || x == w - 2 || y == 0 || y == h - 2 { return .Some(mix(ground, WHITE, 44)) }
+    let .Some(p) = logo else { return .Some(BLACK) }
+    let (room_w, room_h) = ((w - 4) * parts, h - 3)
+    // As large as fits, and not stretched.
+    let shape = p.cols.to_f32() / p.rows.to_f32() * aspect / 2.0 * parts.to_f32()
+    let tall = std.num.min(room_h.to_f32(), room_w.to_f32() / shape)
+    let high = std.num.max(1, std.num.min(room_h, std.f32.round(tall).to_u64()))
+    let wide = std.num.max(1, std.num.min(room_w, std.f32.round(tall * shape).to_u64()))
+    let (left, above) = (2 * parts + (room_w - wide) / 2, 1 + (room_h - high) / 2)
+    if part < left || part >= left + wide || y < above || y >= above + high { return .Some(BLACK) }
+    .Some(p.dot(part - left, y - above, wide, high))
+}
+
+/// Two colours this different are an edge in the picture, not a gradient.
+const EDGE: f64 = 1.6
+
+/// `c` with as much more light as it takes to stand out from `from`, in its
+/// own hue as long as possible.
+priv fn brighter(c: Rgb, from: Rgb) -> Rgb {
+    let most = std.num.max(c.r, std.num.max(c.g, c.b)).to_u32()
+    if most == 0 { return c }
+    let by = most
+    while by <= 255 {
+        let more = Rgb { r: (c.r.to_u32() * by / most).to_u8(), g: (c.g.to_u32() * by / most).to_u8(), b: (c.b.to_u32() * by / most).to_u8() }
+        if far_apart(more, from) || by == 255 { return readable(more, from) }
+        by = std.num.min(255, by + 8)
+    }
+    c
+}
+
+/// The character and its two colours that come closest to four dots: two
+/// above, two below.
+priv fn quarters(four: [Rgb]) -> (str, Rgb, Rgb) {
+    let light: Vec<u32> = []
+    for c in four { light.push(c.r.to_u32() * 3 + c.g.to_u32() * 6 + c.b.to_u32()) }
+    let (low, high) = (light[0], light[0])
+    for n in light {
+        low = std.num.min(low, n)
+        high = std.num.max(high, n)
+    }
+    let shape: u64 = 0
+    let bit: u64 = 1
+    for n in light {
+        if n * 2 > low + high { shape += bit }
+        bit = bit * 2
+    }
+    let sums: Vec<u32> = Vec.filled(8, 0)
+    for i in 0..4 {
+        let to: u64 = if light[i] * 2 > low + high { 0 } else { 4 }
+        sums[to] += four[i].r.to_u32()
+        sums[to + 1] += four[i].g.to_u32()
+        sums[to + 2] += four[i].b.to_u32()
+        sums[to + 3] += 1
+    }
+    let back = Rgb { r: (sums[4] / sums[7]).to_u8(), g: (sums[5] / sums[7]).to_u8(), b: (sums[6] / sums[7]).to_u8() }
+    let front = if sums[3] == 0 { back } else { Rgb { r: (sums[0] / sums[3]).to_u8(), g: (sums[1] / sums[3]).to_u8(), b: (sums[2] / sums[3]).to_u8() } }
+    let shapes: [str; 16] = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"]
+    // Too alike for some terminals to share a cell. An edge stays one, only
+    // with more contrast.
+    if !far_apart(front, back) {
+        if contrast(front, back) >= EDGE {
+            let clear = brighter(front, back)
+            if far_apart(clear, back) { return (shapes[shape].clone(), clear, back) }
+        }
+        let all = mix(back, front, sums[3] * 64)
+        return (" ", all, all)
+    }
+    (shapes[shape].clone(), front, back)
+}
+
+/// The cells inside the screen's edges, for a real picture.
+pub fn picture_cells(rows: u64, aspect: f32) -> (u16, u16) { (screen_columns(rows, aspect) - 4, (rows - 2).to_u16()) }
+
+priv fn paint_boot_logo(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    let w = area.w.to_u64()
+    let real = a.real_pictures && a.boot_picture.is_some()
+    let part = plain(ink(tone(PICTURE_ID)), ink(BLACK), 0)
+    let ground = ground_rgb(a.prefs.theme)
+    for row in 0..h {
+        let y = top + row.to_i64()
+        if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w {
+            if real && row >= 1 && row + 1 < h && x >= 2 && x + 2 < w {
+                terminal.put_grapheme(mut g, area.x.to_u64() + x, y.to_u64(), placeholder(x - 2, row - 1), part)
+                continue
+            }
+            if row == 0 && x >= 1 && x + 1 < w {
+                put_pair(mut g, area.x.to_u64() + x, y.to_u64(), .Some(mix(ground, WHITE, 44)), .Some(mix(ground, WHITE, 44)), ground_of(a.prefs.theme))
+                continue
+            }
+            let four: Vec<Rgb> = []
+            for i in 0u64..4 { if screen_pixel(a.boot_picture, ground, a.aspect, 2, w, h * 2, x * 2 + i % 2, row * 2 + i / 2) is .Some(c) { four.push(c) } }
+            if four.len() == 4 {
+                let (text, front, back) = quarters(four)
+                let _ = terminal.put_str(mut g, area.x.to_u64() + x, y.to_u64(), text, plain(ink(front), ink(back), 0))
+            } else {
+                put_pair(mut g, area.x.to_u64() + x, y.to_u64(), screen_pixel(.None, ground, a.aspect, 1, w, h * 2, x, row * 2)
+                    screen_pixel(.None, ground, a.aspect, 1, w, h * 2, x, row * 2 + 1), ground_of(a.prefs.theme))
+            }
+        }
+    }
+}
+
+const LOGO_WORDS: u16 = 22
+
+/// The rows the picture gets out of `spare`, 0 if it would be too small.
+priv fn boot_rows(a: App, width: u16, spare: u64) -> u64 {
+    if a.mono { return 0 }
+    let rows = std.num.min(10, spare)
+    while rows >= 6 && screen_columns(rows, a.aspect) + 2 + LOGO_WORDS > width { rows -= 1 }
+    if rows < 6 { 0 } else { rows }
+}
+
+/// What a change will do; the picture stays until then.
+priv fn next_start(mut v: tui.View<Action>, p: Palette, own: bool) {
+    v.text(if own { "Next start: new logo" } else { "Next start: Acer's" }, foreground: p.ok, background: p.bg, bold: true)
+}
+
+/// `tall` is the height of the picture; with 0 there are only the buttons.
+priv fn logo_part(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool, tall: u64) {
+    let choose = Chip { key: "logo-pick", label: "Choose an image…", on: false, action: .StartImage }
+    let restore = Chip { key: "logo-reset", label: "Restore Acer's logo…", on: false, action: .AskResetLogo }
+    section(mut v, p, "Boot logo", "shown at power-on")
+    inner_gap(mut v, roomy)
+    if tall == 0 {
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            action_chip(mut v, p, choose)
+            action_chip(mut v, p, restore)
+        }
+        if a.boot_next is .Some(own) {
+            next_start(mut v, p, own)
+        } else {
+            v.text("Changing it asks for your password.", foreground: p.muted, background: p.bg)
+        }
+        return
+    }
+    v.row(width: .Fill, height: .fixed(tall.to_u16()), gap: 2, align: .Start) { mut v =>
+        v.canvas("boot-logo", tag: TAG_BOOT, width: .fixed(screen_columns(tall, a.aspect)), height: .Fill, background: p.bg)
+        v.col(width: .fixed(LOGO_WORDS), height: .Hug) { mut v =>
+            let (above, below) = if a.boot_picture is .Some(logo) { ("From the last start", "${logo.w} by ${logo.h} pixels") } else { ("The firmware kept no", "picture of the logo.") }
+            v.text(above, foreground: p.muted, background: p.bg)
+            if a.boot_next is .Some(own) {
+                next_start(mut v, p, own)
+            } else {
+                v.text(below, foreground: p.muted, background: p.bg)
+            }
+            gap(mut v)
+            v.row(width: .Fill, height: .fixed(1)) { mut v => action_chip(mut v, p, choose) }
+            if tall >= 8 { gap(mut v) }
+            v.row(width: .Fill, height: .fixed(1)) { mut v => action_chip(mut v, p, restore) }
+            if tall >= 8 { gap(mut v) }
+            v.text("Needs your password.", foreground: p.muted, background: p.bg)
+        }
+    }
+}

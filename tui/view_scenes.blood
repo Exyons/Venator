@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Scenes screen: everything that can be applied with one click, with a
+// picture of each.
+namespace venator_tui
+
+priv fn kind_heading(k: SceneKind) -> str { "${titled(k.word())}s" }
+
+priv fn explain(k: SceneKind) -> str {
+    match k {
+        .Theme => "a look for keyboard and lightbar",
+        .Design => "a colour for every key",
+        .Animation => "keeps running after you quit",
+        .Profile => "saved by you; default comes back at login",
+    }
+}
+
+priv fn search_field(a: App, mut v: tui.View<Action>, p: Palette) {
+    if a.typing is .Some(t) {
+        if t.field == .Filter {
+            v.text("Find ", foreground: p.fg, background: p.bg, bold: true)
+            v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+            return
+        }
+    }
+    action_chip(mut v, p, Chip { key: "find", label: if a.filter.is_empty() { "Find…  /" } else { safe_name(a.filter) }, on: !a.filter.is_empty(), action: .StartFilter })
+    if !a.filter.is_empty() { chip(mut v, p, Chip { key: "find-clear", label: "Clear", on: false, action: .ClearFilter }) }
+}
+
+/// Which scenes to show, and the search.
+priv fn filter_row(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
+    let kinds: Vec<Chip> = [Chip { key: "show-all", label: "All", on: a.only.is_none(), action: .ShowKind { kind: .None } }]
+    for k in KINDS { kinds.push(Chip { key: "show-${k.word()}", label: kind_heading(k), on: a.only == .Some(k), action: .ShowKind { kind: .Some(k) } }) }
+    if width < 74 {
+        segments(mut v, p, kinds, width)
+        v.row(width: .Fill, height: .fixed(1)) { mut v => search_field(a, mut v, p) }
+        return
+    }
+    let side = width / 4
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        v.col(width: .fixed(width - side - 2), height: .fixed(1)) { mut v => segments(mut v, p, kinds, width - side - 2) }
+        v.row(width: .fixed(side), height: .fixed(1), justify: .End) { mut v => search_field(a, mut v, p) }
+    }
+}
+
+/// Cut to `room` columns.
+priv fn fitted(text: str, room: u64) -> str {
+    if std.text.str_width(text) <= room { return text.clone() }
+    let out = ""
+    for c in std.text.chars(text) {
+        if std.text.str_width(out) + std.text.char_width(c) >= room { break }
+        std.text.push_char(mut out, c)
+    }
+    out.push("…")
+    out
+}
+
+/// A scene's name, and the button that deletes it.
+priv fn scene_name(mut v: tui.View<Action>, p: Palette, s: Scene, on: bool, width: u16, deletes: bool) {
+    let full = scene_title(s)
+    let fits = std.text.str_width(full) + 2 <= width.to_u64()
+    wide_name(mut v, p, Chip { key: "${s.kind.word()}-${s.name}", label: fitted(full, if fits { width.to_u64() } else { width.to_u64() - 1 }), on, action: .Apply { scene: s.clone() } }, width)
+    if deletes { chip(mut v, p, Chip { key: "delete-${s.name}", label: "×", on: false, action: .AskDelete { name: s.name.clone() } }) }
+}
+
+/// One kind of scene, each with its picture. A saved profile can also be
+/// deleted. `first` is the place of the first one in everything shown.
+priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list: Vec<Scene>, first: u64, width: u16) {
+    section(mut v, p, kind_heading(kind), explain(kind))
+    let space: u16 = 2
+    let per = std.num.max(1, ((width + space) / 17).to_u64())
+    for line in 0..lines_for(list.len(), per) {
+        gap(mut v)
+        let from = line * per
+        v.row(width: .Fill, height: .Hug, gap: space.to_u8()) { mut v =>
+            for i in from..std.num.min(list.len(), from + per) {
+                let s = list[i]
+                let each = share(width + space, per, i - from) - space
+                let on = if a.scene is .Some(now) { now.same(s) } else { false }
+                let deletes = kind == .Profile && s.name != LOGIN_PROFILE
+                v.col(width: .fixed(each), height: .Hug) { mut v =>
+                    if v.color_depth() != .Mono { v.canvas("look-${kind.word()}-$i", tag: TAG_SCENE + (first + i).to_u32(), width: .Fill, height: .fixed(2), background: p.bg) }
+                    v.row(width: .Fill, height: .fixed(1)) { mut v => scene_name(mut v, p, s, on, each - (if deletes { 3 } else { 0 }), deletes) }
+                }
+            }
+        }
+    }
+}
+
+/// A scene's name below its picture, filled when it is in use.
+priv fn wide_name(mut v: tui.View<Action>, p: Palette, c: Chip, width: u16) {
+    let focused = v.is_focused(v.child_id(c.key))
+    let text = if c.on && v.color_depth() == .Mono { "[${c.label}]" } else if c.width() <= width { " ${c.label} " } else { c.label.clone() }
+    let used = std.text.str_width(text)
+    for _ in used..std.num.max(used, width.to_u64()) { text.push(" ") }
+    v.button(c.key, text, c.action.clone(), width: .fixed(width), padding: tui.Insets.zero()
+        foreground: if c.on { p.on_accent } else if focused { p.fg } else { idle_ink(p, false) }
+        background: if c.on { p.accent } else if focused { p.line } else { p.bg }, bold: c.on || focused, underline: focused)
+}
+
+priv fn bottom_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        if a.typing is .Some(t) {
+            if t.field == .Profile {
+                v.text("Name", foreground: p.fg, background: p.bg, bold: true)
+                v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+                return
+            }
+        }
+        if a.kb.is_some() { action_chip(mut v, p, Chip { key: "save", label: "Save the keyboard as a profile…  s", on: false, action: .StartSave }) }
+        action_chip(mut v, p, Chip { key: "folder", label: "Open my folder  o", on: false, action: .OpenFolder })
+    }
+}
+
+pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    let room = body_rows(a)
+    let finding = !a.filter.is_empty() || a.only.is_some()
+    if a.typing is .Some(t) { if t.field == .Filter { finding = true } }
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        filter_row(a, mut v, p, width)
+        gap(mut v)
+        // The save field has to be in sight while it is used.
+        let naming = false
+        if a.typing is .Some(t) { naming = t.field == .Profile }
+        if naming {
+            bottom_row(a, mut v, p)
+            gap(mut v)
+        }
+        if a.both() && !finding {
+            section(mut v, p, "Both together", "one look for keyboard and lightbar")
+            gap(mut v)
+            controls(a, mut v, p, plan_for(a, room, false), width)
+            gap(mut v)
+            gap(mut v)
+        }
+        let shown = a.shown()
+        if shown.is_empty() && a.listed {
+            v.text(if a.scenes.is_empty() { "No scenes found. Install Venator again to get the ones it comes with." } else { "Nothing matches." }
+                foreground: p.fg, background: p.bg, width: .Fill)
+            gap(mut v)
+        }
+        for kind in KINDS {
+            let list = matching(shown, "", .Some(kind))
+            if list.is_empty() { continue }
+            let first: u64 = 0
+            while first < shown.len() && shown[first].kind != kind { first += 1 }
+            group(a, mut v, p, kind, list, first, width)
+            gap(mut v)
+            gap(mut v)
+        }
+        if !naming { bottom_row(a, mut v, p) }
+    }
+}
+
+/// Asks before something is lost.
+pub fn question(q: Question, mut v: tui.View<Action>, p: Palette) {
+    let (text, more, yes) = match q {
+        .Delete { name } => ("Delete the profile “${safe_name(name)}”?", "", "Delete it  y"),
+        .Replace { name } => ("Replace the profile “${safe_name(name)}”?", "", "Replace it  y"),
+        .Calibrate => ("Calibrate the battery?", "It is charged to 100%, drained and charged again. That takes hours, and the charger has to stay connected.", "Start  y"),
+        .Shrink { why, .. } => ("This image is too large. Shrink a copy of it?", why.clone(), "Shrink it  y"),
+        .ResetLogo => ("Go back to Acer's logo?", "Your logo is removed from the boot partition.", "Restore it  y"),
+    }
+    v.overlay("question", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, 1)) { mut v =>
+        v.text(text, foreground: p.fg, background: p.bg, bold: true, width: .Fill)
+        if !more.is_empty() { v.text_untrusted(more, foreground: p.muted, background: p.bg, width: .Fill, wrap: true) }
+        v.spacer(.fixed(1), .fixed(1))
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            chip(mut v, p, Chip { key: "answer-yes", label: move yes, on: false, action: .Answer { yes: true } })
+            chip(mut v, p, Chip { key: "answer-no", label: "Cancel  n", on: false, action: .Answer { yes: false } })
+        }
+    }
+}

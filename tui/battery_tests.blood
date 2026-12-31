@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+/// The app on some screen of some machine.
+priv fn at_screen(s: State, screen: Screen, cols: u16, rows: u16) -> App {
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(cols, rows)
+    let _ = a.act(.Go { screen }, 0)
+    a
+}
+
+priv fn set(what: Setting, value: u8) -> Action { Action.Set { what, value } }
+
+/// Clicks a text that is on screen.
+priv fn click_on(mut t: tui.TestApp<Action>, a: App, text: str) -> Option<Action> {
+    let .Some(at) = find(t, text) else { return .None }
+    action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt)
+}
+
+test "battery commands" {
+    let a = at_screen(machine(), .Battery, 80, 40)
+    assert a.setting(.Limit) == .Some(1) && a.setting(.UsbCharging) == .Some(20)
+    assert runs(a.act(set(.Limit, 0), 0)) == ["battery limit off"]
+    // It shows at once, and stays when it worked.
+    assert a.setting(.Limit) == .Some(0)
+    let _ = a.receive(done(.None))
+    assert a.setting(.Limit) == .Some(0) && a.hw.battery.limit == .Some(false)
+    assert runs(a.act(set(.Limit, 1), 0)) == ["battery limit on"]
+    let _ = a.receive(done(.None))
+    assert runs(a.act(set(.UsbCharging, 0), 0)) == ["usb-charging off"]
+    let _ = a.receive(done(.Some("refused")))
+    assert a.setting(.UsbCharging) == .Some(20) && a.message == .Some("refused")
+    assert runs(a.act(set(.UsbCharging, 30), 0)) == ["usb-charging 30"]
+}
+
+test "calibration needs confirmation" {
+    let a = at_screen(machine(), .Battery, 80, 40)
+    assert a.act(set(.Calibration, 1), 0).is_empty() && a.question == .Some(Question.Calibrate)
+    let t = screen_of(a, 80, 40)
+    assert t.contains("100%") && t.contains("drain") && t.contains("hours")
+    assert a.act(.Answer { yes: false }, 0).is_empty() && a.setting(.Calibration) == .Some(0)
+    let _ = a.act(set(.Calibration, 1), 0)
+    assert runs(a.act(.Answer { yes: true }, 0)) == ["battery calibrate on"]
+    let _ = a.receive(done(.None))
+    assert a.setting(.Calibration) == .Some(1)
+    // Stopping loses nothing, so it doesn't ask.
+    let running = screen_of(a, 80, 40)
+    assert running.contains("Stop") && !running.contains("Start")
+    assert runs(a.act(set(.Calibration, 0), 0)) == ["battery calibrate off"]
+}
+
+test "calibration needs the charger" {
+    let s = machine()
+    s.on_ac = .Some(false)
+    let a = at_screen(s, .Battery, 80, 40)
+    assert a.act(set(.Calibration, 1), 0).is_empty()
+    assert a.question.is_none() && (a.message ?? "").contains("charger")
+}
+
+test "a click on every battery setting" {
+    let a = at_screen(machine(), .Battery, 80, 40)
+    let t = screen_of(a, 80, 40)
+    assert click_on(mut t, a, "Charge to 100%") == .Some(set(.Limit, 0))
+    assert click_on(mut t, a, "Until 10%") == .Some(set(.UsbCharging, 10))
+    assert click_on(mut t, a, "Start calibration") == .Some(set(.Calibration, 1))
+    assert mono_of(a, 80, 40).contains("[Stop at 80%]") && mono_of(a, 80, 40).contains("[Until 20%]")
+}
+
+test "battery health" {
+    let info: Vec<(str, str)> = [("charge_full", "3640000"), ("charge_full_design", "5884000"), ("cycle_count", "308")]
+    assert battery_health(info) == .Some(61)
+    let s = machine()
+    s.battery.info = info.clone()
+    let t = screen_of(at_screen(s, .Battery, 80, 40), 80, 40)
+    assert t.contains("61%") && t.contains("308") && t.contains("80%") && t.contains("not charging")
+    // Other batteries count energy, and some report nonsense.
+    assert battery_health([("energy_full", "50"), ("energy_full_design", "100")]) == .Some(50)
+    assert battery_health([("charge_full", "120"), ("charge_full_design", "100")]) == .Some(100)
+    let broken: Vec<Vec<(str, str)>> = [[], [("charge_full", "5")], [("charge_full", "5"), ("charge_full_design", "0")], [("charge_full", "x"), ("charge_full_design", "-4")]]
+    for b in broken { assert battery_health(b).is_none() }
+}
+
+test "missing battery features hidden" {
+    let s = machine()
+    s.battery = Battery { percent: .Some(50), status: "Discharging", limit: .None, calibrating: .None, usb_off: .None, info: [] }
+    let a = at_screen(s, .Battery, 80, 40)
+    let t = screen_of(a, 80, 40)
+    assert t.contains("50%")
+    for text in ["limit", "USB", "Calibration", "Health"] { assert !t.contains(text) }
+    // Enter has nothing to change.
+    start_focus(a, mut t.rt)
+    let hit = action_for(key(terminal.KEY_ENTER), a, mut t.rt)
+    assert hit == .Some(Action.Go { screen: .Battery })
+    assert a.act(hit ?? Action.Help, 0).is_empty()
+    s.battery.percent = .None
+    s.battery.status = ""
+    assert screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("No battery")
+}
+
+test "Battery and System fit every size" {
+    provide { std.sys.Host } {
+        let s = machine()
+        s.battery.info = [("manufacturer", "LGC"), ("model_name", "AP21A8T"), ("technology", "Li-ion"), ("charge_full", "3640000"), ("charge_full_design", "5884000"), ("cycle_count", "308")]
+        let sizes: Vec<(u16, u16)> = [(60, 20), (80, 24), (80, 40), (120, 40), (200, 50)]
+        for size in sizes {
+            for screen in [Screen.Battery, Screen.System] {
+                let a = at_screen(s, screen, size.0, size.1)
+                let t = screen_of(a, size.0, size.1)
+                let first = if screen == .Battery { ["LGC", "80%", "Charge limit", "Stop at 80%"] } else { ["Theme", "Keyboard light", "overdrive", "30 s"] }
+                for text in first {
+                    if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
+                    assert t.contains(text)
+                }
+                if size.1 >= 40 { assert t.contains(if screen == .Battery { "Calibration" } else { "Versions" }) }
+                let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+                for i in issues { std.sys.Stdio.eprintln(i.message) }
+                assert issues.is_empty()
+            }
+        }
+    }
+}
+
+test "Enter after opening Battery or System changes nothing" {
+    for screen in [Screen.Battery, Screen.System] {
+        let a = at_screen(machine(), screen, 80, 40)
+        let t = screen_of(a, 80, 40)
+        start_focus(a, mut t.rt)
+        let hit = action_for(key(terminal.KEY_ENTER), a, mut t.rt)
+        assert hit == .Some(if screen == .Battery { set(.Limit, 1) } else { Action.Theme { kind: .Keyboard } })
+    }
+}
+
+test "Charging without any current isn't charging" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        let bat = "sys/class/power_supply/BAT1"
+        put(tmp.path(), "$bat/status", "Charging\n")?
+        // Without a current to look at, believe it.
+        assert read_state(p).battery.status == "Charging"
+        put(tmp.path(), "$bat/current_now", "0\n")?
+        let s = read_state(p)
+        assert s.battery.status == "Not charging"
+        put(tmp.path(), "$bat/current_now", "1890000\n")?
+        assert read_quick(p, s, false).battery.status == "Charging"
+        put(tmp.path(), "$bat/current_now", "0\n")?
+        assert read_quick(p, s, false).battery.status == "Not charging"
+        for other in ["Full", "Discharging"] {
+            put(tmp.path(), "$bat/status", "$other\n")?
+            assert read_state(p).battery.status == other
+        }
+    }
+}
+
+test "holding at the limit is explained" {
+    let s = machine()
+    assert screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("holding at the 80% limit, not charging")
+    // Not when the limit is off, or the battery is still below it.
+    s.battery.limit = .Some(false)
+    let off = screen_of(at_screen(s, .Battery, 80, 40), 80, 40)
+    assert off.contains("not charging") && !off.contains("holding")
+    s.battery.limit = .Some(true)
+    s.battery.percent = .Some(60)
+    assert !screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("holding")
+}

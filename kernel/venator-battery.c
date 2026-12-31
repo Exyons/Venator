@@ -48,14 +48,13 @@
 struct venator_battery {
 	struct wmi_device *wdev;
 	struct device     *class_dev;
-	struct mutex       lock;
 };
 
 static struct venator_battery *the_battery;     /* singleton */
 
 /* ------------------------------------------------------------- low-level */
 
-static int wmbe_get(struct venator_battery *bat, u8 status_out[5])
+static int wmbe_get_once(struct venator_battery *bat, u8 reply[8])
 {
 	u8 in_buf[4] = { BATTERY_NO_1, WMBE_QUERY_STATUS, 0, 0 };
 	struct acpi_buffer in  = { sizeof(in_buf), in_buf };
@@ -64,10 +63,10 @@ static int wmbe_get(struct venator_battery *bat, u8 status_out[5])
 	acpi_status         status;
 	int                 ret = 0;
 
-	mutex_lock(&bat->lock);
+	mutex_lock(&venator_wmi_lock);
 	status = wmidev_evaluate_method(bat->wdev, 0,
 					WMBE_GET_BATTERY_HEALTH, &in, &out);
-	mutex_unlock(&bat->lock);
+	mutex_unlock(&venator_wmi_lock);
 
 	if (ACPI_FAILURE(status))
 		return -EIO;
@@ -78,11 +77,34 @@ static int wmbe_get(struct venator_battery *bat, u8 status_out[5])
 		ret = -EINVAL;
 		goto done;
 	}
-	/* Skip func_list (byte 0) + ret[2] (bytes 1-2), copy status[5]. */
-	memcpy(status_out, obj->buffer.pointer + 3, 5);
+	memcpy(reply, obj->buffer.pointer, 8);
 done:
 	kfree(out.pointer);
 	return ret;
+}
+
+/* Ask until two replies in a row are the same; see venator_wmi_lock. */
+static int wmbe_get(struct venator_battery *bat, u8 status_out[5])
+{
+	u8 last[8], reply[8];
+	bool have_last = false;
+	int i, err = -EIO;
+
+	for (i = 0; i < VENATOR_WMI_TRIES; i++) {
+		err = wmbe_get_once(bat, reply);
+		if (err) {
+			have_last = false;
+			continue;
+		}
+		if (have_last && !memcmp(last, reply, sizeof(reply))) {
+			/* Skip func_list (byte 0) + ret[2] (bytes 1-2). */
+			memcpy(status_out, reply + 3, 5);
+			return 0;
+		}
+		memcpy(last, reply, sizeof(reply));
+		have_last = true;
+	}
+	return err ? err : -EIO;
 }
 
 static int wmbe_set(struct venator_battery *bat, u8 func_mask, u8 enable)
@@ -94,10 +116,10 @@ static int wmbe_set(struct venator_battery *bat, u8 func_mask, u8 enable)
 	acpi_status         status;
 	int                 ret = 0;
 
-	mutex_lock(&bat->lock);
+	mutex_lock(&venator_wmi_lock);
 	status = wmidev_evaluate_method(bat->wdev, 0,
 					WMBE_SET_BATTERY_HEALTH, &in, &out);
-	mutex_unlock(&bat->lock);
+	mutex_unlock(&venator_wmi_lock);
 
 	if (ACPI_FAILURE(status))
 		return -EIO;
@@ -266,7 +288,6 @@ static int venator_battery_probe(struct wmi_device *wdev, const void *ctx)
 	if (!bat)
 		return -ENOMEM;
 	bat->wdev = wdev;
-	mutex_init(&bat->lock);
 
 	if (!venator_class) {
 		err = -ENODEV;

@@ -82,7 +82,7 @@ Other:
                         installs: loaded module, hook, /usr/src/venator,
                         /lib/modules/*/extra/venator, modules-load.d /
                         modprobe.d entries, the udev rule, and the venator
-                        group. (Run `make uninstall` for the userspace CLI.)
+                        group, plus the command and the interface.
   --skip-group          Don't create the venator group / set udev perms
   -h, --help            Show this help and exit.
 
@@ -413,13 +413,18 @@ EOF
         rmmod wmbh_probe || true
     fi
 
-    if lsmod | grep -q '^venator'; then
-        step "Module already loaded; not touching"
-    else
-        modprobe venator
-        step "Module loaded"
+    load_module
+}
+
+# Load the module that was just installed, in place of an older one.
+load_module() {
+    if [ -d /sys/module/venator ] && ! rmmod venator; then
+        warn "The previous module is still in use. Reboot to start the new one."
+        return
     fi
-    claim_battery_wmi
+    modprobe venator && step "Module loaded" \
+        || warn "modprobe failed. If 'Key was rejected by service', sign it with --secureboot, enroll the key and reboot."
+    if [ -d /sys/module/venator ]; then claim_battery_wmi; fi
 }
 
 # Mainline's acer_wmi_battery matches the same battery WMI device as venator,
@@ -702,6 +707,9 @@ enable_restore_unit
 cat <<EOF
 
 ${C_BOLD}Done.${C_RESET}
+
+Open the interface:
+  venator tui
 
 Verify:
   lsmod | grep venator

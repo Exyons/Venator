@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The switches of the Battery and System screens, and the boot logo's path.
+namespace venator_tui
+
+pub const VERSION: str = "1.1"
+
+/// A setting that lives in the firmware. On is 1; USB charging is the
+/// percentage it stops at, or 0.
+@derive(Copy, Eq)
+pub enum Setting { Limit, Calibration, UsbCharging, Overdrive }
+
+pub fn Setting.tag(s: Setting) -> SaveTag {
+    match s {
+        .Limit => .Limit,
+        .Calibration => .Calibration,
+        .UsbCharging => .UsbCharging,
+        .Overdrive => .Overdrive,
+    }
+}
+
+priv fn setting_of(tag: SaveTag) -> Option<Setting> {
+    match tag {
+        .Limit => .Some(.Limit),
+        .Calibration => .Some(.Calibration),
+        .UsbCharging => .Some(.UsbCharging),
+        .Overdrive => .Some(.Overdrive),
+        _ => .None,
+    }
+}
+
+priv fn switch_word(value: u8) -> str { if value == 0 { "off" } else { "on" } }
+
+pub fn setting_args(s: Setting, value: u8) -> Vec<str> {
+    match s {
+        .Limit => ["battery", "limit", switch_word(value)],
+        .Calibration => ["battery", "calibrate", switch_word(value)],
+        .UsbCharging => ["usb-charging", if value == 0 { "off" } else { "$value" }],
+        .Overdrive => ["misc", "lcd-overdrive", switch_word(value)],
+    }
+}
+
+priv fn as_value(on: Option<bool>) -> Option<u8> {
+    let .Some(yes) = on else { return .None }
+    .Some(if yes { 1 } else { 0 })
+}
+
+/// What the hardware reported; `.None` when the machine doesn't have it.
+pub fn State.setting(s: State, what: Setting) -> Option<u8> {
+    match what {
+        .Limit => as_value(s.battery.limit),
+        .Calibration => as_value(s.battery.calibrating),
+        .UsbCharging => s.battery.usb_off,
+        .Overdrive => as_value(s.overdrive),
+    }
+}
+
+pub fn State.keep_setting(mut s: State, what: Setting, value: u8) {
+    match what {
+        .Limit => s.battery.limit = .Some(value != 0),
+        .Calibration => s.battery.calibrating = .Some(value != 0),
+        .UsbCharging => s.battery.usb_off = .Some(value),
+        .Overdrive => s.overdrive = .Some(value != 0),
+    }
+}
+
+/// An image to use as the boot logo, on its way through the check.
+@derive(Eq)
+pub struct Logo {
+    pub path: str
+    pub resize: bool
+}
+
+pub fn logo_args(verb: str, logo: Logo) -> Vec<str> {
+    let args: Vec<str> = ["boot-logo", verb.clone()]
+    if logo.resize { args.push("--resize") }
+    args.push(logo.path.clone())
+    args
+}
+
+/// Undoes `%20` and the like.
+priv fn percent_decoded(text: str) -> str {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' && i + 2 < text.len() {
+            if hex_digit(text.byte(i + 1)) is .Some(hi) && hex_digit(text.byte(i + 2)) is .Some(lo) {
+                bytes.push(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        bytes.push(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// A typed path, or one dropped into the terminal, which can add quotes,
+/// backslashes or `file://`.
+pub fn image_path(typed: str, home: str) -> str {
+    let text: str = typed.trim().clone()
+    let end = text.len()
+    if end >= 2 && ((text.starts_with("'") && text.ends_with("'")) || (text.starts_with("\"") && text.ends_with("\""))) {
+        text = text[1..end - 1].clone()
+    } else if text.starts_with("file://") {
+        text = percent_decoded(text[7..])
+    } else {
+        let plain = ""
+        let escaped = false
+        for c in std.text.chars(text) {
+            let code: u32 = c
+            if code == '\\' && !escaped {
+                escaped = true
+                continue
+            }
+            escaped = false
+            std.text.push_char(mut plain, c)
+        }
+        text = move plain
+    }
+    if !home.is_empty() {
+        if text == "~" { return home.clone() }
+        if text.starts_with("~/") { return "$home/${text[2..]}" }
+    }
+    // Otherwise it would be taken for an option.
+    if text.starts_with("-") { return "./$text" }
+    text
+}
+
+/// How much of its original charge the battery can still hold, in percent.
+pub fn battery_health(info: Vec<(str, str)>) -> Option<u64> {
+    for kind in ["charge", "energy"] {
+        let full: u64 = 0
+        let design: u64 = 0
+        for i in info {
+            let n: Option<u64> = try std.text.parse_u64(i.1)
+            if i.0 == "${kind}_full" { full = n ?? 0 }
+            if i.0 == "${kind}_full_design" { design = n ?? 0 }
+        }
+        // Real batteries report millionths; more than this is nonsense.
+        if full > 0 && design > 0 && full < 1_000_000_000_000 { return .Some(std.num.min(100, full * 100 / design)) }
+    }
+    .None
+}

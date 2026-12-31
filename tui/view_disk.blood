@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Disk screen: how healthy each disk is, and how full.
+namespace venator_tui
+
+/// A pixel of an SSD in a picture of `w` by `h` pixels, `.None` outside it:
+/// gold contacts, a chip with the number, and memory that is lit as far as the
+/// disk is healthy.
+pub fn disk_pixel(w: u64, h: u64, x: u64, y: u64, health: u64) -> Option<Rgb> {
+    if w < 30 || h < 4 || x >= w || y >= h { return .None }
+    let board = Rgb { r: 22, g: 58, b: 52 }
+    // The notch for the screw.
+    let (dx, dy) = ((w - 1 - x).to_f32(), y.to_f32() - (h - 1).to_f32() / 2.0)
+    if dx * dx + dy * dy < (h * h).to_f32() / 36.0 { return .None }
+    // The contacts, with the gap that tells which way round it goes.
+    if x < 2 {
+        if y == h * 2 / 3 { return .None }
+        return .Some(if h > 8 && y % 2 == 1 { mix(board, BLACK, 90) } else { Rgb { r: 214, g: 172, b: 84 } })
+    }
+    let scale = std.num.max(1, (h - 1) / 6)
+    let chip = 16 * scale + 1
+    let above = (h - std.num.min(h, 5 * scale)) / 2
+    if x >= 4 && x < 4 + chip {
+        if x >= 5 && y >= above && number_dot(health, x - 5, y - above, scale) { return .Some(WHITE) }
+        return .Some(Rgb { r: 26, g: 28, b: 36 })
+    }
+    let from = 4 + chip + 2
+    let to = w - 1 - std.num.max(2, h / 6 + 1)
+    if x < from || x >= to || y == 0 || y + 1 >= h { return .Some(board) }
+    // Pairs of blocks, one above the other.
+    let n = (to - from + 1) / 4
+    let i = (x - from) / 4
+    if i >= n || (x - from) % 4 == 3 || (h > 7 && (y == h / 2 || (h % 2 == 0 && y + 1 == h / 2))) { return .Some(board) }
+    let lit = (n * health + 50) / 100
+    if health > 0 && lit == 0 { lit = 1 }
+    .Some(if i < lit { charge_colour(health) } else { Rgb { r: 34, g: 38, b: 46 } })
+}
+
+/// The colour of a verdict in a picture.
+pub fn verdict_rgb(level: Verdict) -> Rgb {
+    match level {
+        .Good => charge_colour(100),
+        .Watch => charge_colour(20),
+        .Bad => charge_colour(1),
+        .Unknown => Rgb { r: 110, g: 116, b: 132 },
+    }
+}
+
+/// A pixel of a hard disk with its lid off: the platter, the arm and a lamp in
+/// the verdict's colour. `.None` outside it.
+pub fn platter_pixel(w: u64, h: u64, x: u64, y: u64, level: Verdict) -> Option<Rgb> {
+    if w < 30 || h < 4 || x >= w || y >= h { return .None }
+    if (x == 0 || x == w - 1) && (y == 0 || y == h - 1) { return .None }
+    let body = Rgb { r: 46, g: 50, b: 62 }
+    let radius = h.to_f32() / 2.0 - 0.6
+    let (cx, cy) = (radius + 4.0, (h - 1).to_f32() / 2.0)
+    let (px, py) = (x.to_f32(), y.to_f32())
+    // The arm goes from its pivot to the middle of the tracks.
+    let (ax, ay) = (cx + radius + 3.0, cy + radius * 0.6)
+    let (bx, by) = (cx + radius * 0.5, cy)
+    let t = clamp01(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)))
+    let (dx, dy) = (px - ax - (bx - ax) * t, py - ay - (by - ay) * t)
+    if dx * dx + dy * dy < (if t < 0.1 { 2.5 } else { 0.5 }) { return .Some(Rgb { r: 120, g: 126, b: 142 }) }
+    let far = std.f32.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+    if far <= radius * 0.22 { return .Some(Rgb { r: 70, g: 75, b: 90 }) }
+    // Rings, with light from above.
+    if far <= radius { return .Some(mix(Rgb { r: 150, g: 156, b: 172 }, WHITE, ((h - y) * 110 / h).to_u32())) }
+    if x + 8 >= w && x + 3 < w && (y == h / 2 || y + 1 == h / 2) { return .Some(verdict_rgb(level)) }
+    .Some(body)
+}
+
+/// The picture for each kind of disk. One that doesn't tell how much is left
+/// shows only its verdict.
+priv fn any_disk_pixel(d: Disk, level: Verdict, w: u64, h: u64, x: u64, y: u64) -> Option<Rgb> {
+    if d.kind == "Hard disk" { return platter_pixel(w, h, x, y, level) }
+    if d.health() is .Some(n) { return disk_pixel(w, h, x, y, n.to_u64()) }
+    let .Some(c) = disk_pixel(w, h, x, y, 100) else { return .None }
+    .Some(if c == WHITE { Rgb { r: 26, g: 28, b: 36 } } else if c == charge_colour(100) { verdict_rgb(level) } else { c })
+}
+
+priv fn paint_disk(a: App, i: u64, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    let .Some(list) = a.disks else { return }
+    if i >= list.len() { return }
+    let w = area.w.to_u64()
+    let d = list[i].clone()
+    let level = d.verdict().0
+    for row in 0..h {
+        let y = top + row.to_i64()
+        if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w { put_pair(mut g, area.x.to_u64() + x, y.to_u64(), any_disk_pixel(d, level, w, h * 2, x, row * 2), any_disk_pixel(d, level, w, h * 2, x, row * 2 + 1), ground_of(a.prefs.theme)) }
+    }
+}
+
+/// A value of a disk, and a few words about it.
+priv struct Fact {
+    name: str
+    value: str
+    about: str
+}
+
+priv fn facts_of(d: Disk) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    if d.celsius is .Some(t) { out.push(Fact { name: "Temperature", value: "$t°", about: if d.hot is .Some(most) { "too hot from $most°" } else { "" } }) }
+    if d.hours is .Some(n) { out.push(Fact { name: "Powered on", value: if n == 1 { "1 hour" } else { "$n hours" }, about: if n >= 48 { "${n / 24} days" } else { "" } }) }
+    if d.written is .Some(n) { out.push(Fact { name: "Written", value: human(n), about: "" }) }
+    if d.read is .Some(n) { out.push(Fact { name: "Read", value: human(n), about: "" }) }
+    if d.spare is .Some(n) { out.push(Fact { name: "Spare blocks", value: "$n%", about: if d.spare_least is .Some(least) { "replace it at $least%" } else { "" } }) }
+    if d.errors is .Some(n) { out.push(Fact { name: if d.kind == "Hard disk" { "Bad sectors" } else { "Errors" }, value: "$n", about: "" }) }
+    if d.starts is .Some(n) { out.push(Fact { name: "Starts", value: "$n", about: if d.unsafe_offs is .Some(m) { "$m unsafe shutdowns" } else { "" } }) }
+    out
+}
+
+priv fn fact_row(mut v: tui.View<Action>, p: Palette, f: Fact, width: u16, ink: ui.tokens.PackedColor) {
+    v.row(width: .fixed(width), height: .fixed(1)) { mut v =>
+        v.text(f.name, foreground: p.muted, background: p.bg, width: .fixed(14))
+        v.text(f.value, foreground: ink, background: p.bg, width: .fixed(12))
+        // Better nothing than half a word.
+        if std.text.str_width(f.about) + 26 <= width.to_u64() { v.text(f.about, foreground: p.muted, background: p.bg) }
+    }
+}
+
+priv fn space_row(mut v: tui.View<Action>, p: Palette, s: Space, width: u16) {
+    let words = "${human(s.used)} of ${human(s.size)}"
+    // "484 GB of 683 GB" says the unit twice.
+    let (used, size) = (human(s.used), human(s.size))
+    if used.ends_with(size[size.len() - 2..]) { words = "${used[..used.len() - 3]} of $size" }
+    let track = width.to_u64() - 14 - 18
+    let filled = std.num.min(track, (s.used.to_f64() / s.size.to_f64() * track.to_f64() + 0.5).to_u64())
+    let (on, off) = ("", "")
+    for i in 0..track { if i < filled { on.push("━") } else { off.push("━") } }
+    let full = s.used.to_f64() / s.size.to_f64() >= 0.9
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        v.text_untrusted(s.place, foreground: p.fg, background: p.bg, width: .fixed(13))
+        v.spacer(.fixed(1), .fixed(1))
+        if v.color_depth() != .Mono {
+            v.rich { mut v =>
+                v.span(on, foreground: if full { p.warn } else { p.fg }, background: p.bg)
+                v.span(off, foreground: p.line, background: p.bg)
+            }
+        }
+        v.text(words, foreground: p.fg, background: p.bg, width: .Fill, align: .End)
+    }
+}
+
+/// The verdict on as many rows as it needs, one sentence on each.
+priv fn verdict_lines(d: Disk, width: u16) -> Vec<str> {
+    let words = d.verdict().1
+    let cut: Option<u64> = try words.find(". ")
+    if std.text.str_width(words) + 2 > width.to_u64() && cut is .Some(at) {
+        let first: str = words[..at + 1].clone()
+        let second: str = words[at + 2..].clone()
+        return [move first, move second]
+    }
+    [words.clone()]
+}
+
+priv fn verdict_row(mut v: tui.View<Action>, p: Palette, d: Disk, width: u16) {
+    let level = d.verdict().0
+    let lines = verdict_lines(d, width)
+    let ink = match level {
+        .Good => p.ok,
+        .Watch => p.warn,
+        .Bad => p.error,
+        .Unknown => p.muted,
+    }
+    for i in 0..lines.len() {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+            v.text(if i > 0 { " " } else if level == .Watch || level == .Bad { "!" } else { "●" }, foreground: ink, background: p.bg, bold: true)
+            v.text(lines[i], foreground: if level == .Unknown { p.muted } else { p.fg }, background: p.bg, bold: true)
+        }
+    }
+}
+
+priv fn disk_name(mut v: tui.View<Action>, p: Palette, d: Disk) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        v.text_untrusted(d.name, foreground: p.fg, background: p.bg, bold: true, width: .Fill)
+        v.text("${human(d.size)} ${d.kind}", foreground: p.muted, background: p.bg)
+    }
+}
+
+priv fn fact_rows(mut v: tui.View<Action>, p: Palette, d: Disk, facts: Vec<Fact>, width: u16, spaced: bool) {
+    let per = facts_per_row(width)
+    let half = (width - COLUMN_GAP) / 2
+    for line in 0..lines_for(facts.len(), per) {
+        if spaced && line > 0 { gap(mut v) }
+        v.row(width: .Fill, height: .fixed(1), gap: COLUMN_GAP.to_u8()) { mut v =>
+            for n in line * per..std.num.min(facts.len(), line * per + per) {
+                let hot = facts[n].name == "Temperature" && (d.celsius ?? 0) >= (d.hot ?? 999)
+                fact_row(mut v, p, facts[n], if per == 2 && !(n + 1 == facts.len() && n % 2 == 0) { half } else { width }, if hot { p.warn } else { p.fg })
+            }
+        }
+    }
+}
+
+priv fn facts_per_row(width: u16) -> u64 { if width >= 76 { 2 } else { 1 } }
+
+priv fn space_rows(mut v: tui.View<Action>, p: Palette, d: Disk, width: u16) {
+    if d.spaces.is_empty() { v.text("Space unknown. It may not be mounted.", foreground: p.muted, background: p.bg) }
+    for s in d.spaces { space_row(mut v, p, s, width) }
+}
+
+/// The only disk has the whole screen.
+priv fn one_disk(d: Disk, mut v: tui.View<Action>, p: Palette, width: u16, room: u64) {
+    let roomy = room >= 28
+    disk_name(mut v, p, d)
+    if v.color_depth() != .Mono {
+        if roomy { gap(mut v) }
+        v.canvas("disk-0", tag: TAG_DISK, width: .Fill, height: .fixed(if roomy { 7 } else if room >= 18 { 4 } else { 3 }), background: p.bg)
+        if roomy { gap(mut v) }
+    } else if d.health() is .Some(n) { v.text("Health $n%", foreground: p.fg, background: p.bg) }
+    verdict_row(mut v, p, d, width)
+    let facts = facts_of(d)
+    if !facts.is_empty() && room >= 18 { gap(mut v) }
+    fact_rows(mut v, p, d, facts, width, roomy)
+    gap(mut v)
+    if roomy && !d.spaces.is_empty() {
+        gap(mut v)
+        section(mut v, p, "Space", "used on each file system")
+        gap(mut v)
+    }
+    space_rows(mut v, p, d, width)
+}
+
+/// How one of several disks uses its share of the rows.
+priv struct Share {
+    facts: Vec<Fact>
+    tall: u64
+    /// Space around the picture, before the facts, before the file systems
+    /// and between the facts.
+    framed: bool
+    apart: bool
+    lower: bool
+    spaced: bool
+}
+
+/// What matters most comes first: the verdict, the space, the facts, then the
+/// picture and the gaps.
+priv fn share_of(d: Disk, width: u16, room: u64, mono: bool) -> Share {
+    let out = Share { facts: facts_of(d), tall: 0, framed: false, apart: false, lower: false, spaced: false }
+    let fixed = 1 + verdict_lines(d, width).len() + std.num.max(1, d.spaces.len())
+    let left = room - std.num.min(room, fixed)
+    let per = facts_per_row(width)
+    if lines_for(out.facts.len(), per) > left {
+        out.facts.retain { f => f.name == "Temperature" || f.name == "Powered on" || f.name == "Errors" || f.name == "Bad sectors" }
+        out.facts.truncate(std.num.min(out.facts.len(), left * per))
+    }
+    let lines = lines_for(out.facts.len(), per)
+    left -= lines
+    if !mono && left >= 3 {
+        out.tall = 3
+        left -= 3
+    }
+    if left > 0 {
+        out.apart = true
+        left -= 1
+    }
+    if left > 0 {
+        out.lower = true
+        left -= 1
+    }
+    if out.tall > 0 {
+        let more = std.num.min(left, 4)
+        out.tall += more
+        left -= more
+        if left >= 2 {
+            out.framed = true
+            left -= 2
+        }
+    }
+    if lines > 1 && left >= lines - 1 { out.spaced = true }
+    out
+}
+
+priv fn shared_disk(i: u64, d: Disk, s: Share, mut v: tui.View<Action>, p: Palette, width: u16) {
+    disk_name(mut v, p, d)
+    if s.framed { gap(mut v) }
+    if s.tall > 0 { v.canvas("disk-$i", tag: TAG_DISK + i.to_u32(), width: .Fill, height: .fixed(s.tall.to_u16()), background: p.bg) }
+    if s.framed { gap(mut v) }
+    verdict_row(mut v, p, d, width)
+    if s.apart { gap(mut v) }
+    fact_rows(mut v, p, d, s.facts, width, s.spaced)
+    if s.lower { gap(mut v) }
+    space_rows(mut v, p, d, width)
+}
+
+/// Several disks: two beside each other, or all below each other.
+priv fn all_disks(a: App, list: Vec<Disk>, mut v: tui.View<Action>, p: Palette, width: u16) {
+    let per: u64 = if width >= TWO_COLUMNS { 2 } else { 1 }
+    let lines = lines_for(list.len(), per)
+    let between: u64 = if body_rows(a) >= 28 { 2 } else { 1 }
+    let room = std.num.max(7, (body_rows(a) - std.num.min(body_rows(a), (lines - 1) * between)) / lines)
+    let wide = if per == 2 { (width - COLUMN_GAP) / 2 } else { width }
+    let mono = v.color_depth() == .Mono
+    for line in 0..lines {
+        if line > 0 { for _ in 0..between { gap(mut v) } }
+        let plans: Vec<Share> = []
+        let last = std.num.min(list.len(), line * per + per)
+        for i in line * per..last { plans.push(share_of(list[i], wide, room, mono)) }
+        // Pictures beside each other are alike.
+        if plans.len() == 2 {
+            let (tall, framed) = (std.num.min(plans[0].tall, plans[1].tall), plans[0].framed && plans[1].framed)
+            for n in 0..2 {
+                plans[n].tall = tall
+                plans[n].framed = framed
+            }
+        }
+        v.row(width: .Fill, height: .Hug, gap: COLUMN_GAP.to_u8(), align: .Start) { mut v =>
+            for i in line * per..last {
+                v.col(width: .fixed(wide), height: .Hug) { mut v => shared_disk(i, list[i], plans[i - line * per], mut v, p, wide) }
+            }
+        }
+    }
+}
+
+pub fn disk(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        if a.disks is .Some(list) {
+            if list.is_empty() { v.text("No disk found.", foreground: p.fg, background: p.bg) }
+            if list.len() == 1 { one_disk(list[0], mut v, p, width, body_rows(a)) }
+            if list.len() > 1 { all_disks(a, list, mut v, p, width) }
+        } else if a.disks_missing {
+            v.text("The health of the disks isn't available.", foreground: p.fg, background: p.bg, bold: true)
+            v.text("It comes from the udisks2 service, which doesn't answer.", foreground: p.muted, background: p.bg)
+            v.text("Install the package udisks2, then open this screen again.", foreground: p.muted, background: p.bg)
+        } else {
+            v.text("Reading the disks…", foreground: p.muted, background: p.bg)
+        }
+    }
+}

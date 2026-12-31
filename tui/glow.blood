@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The pictures of the lights: the laptop on the Lights screen, the colour
+// field and the small preview of each effect. Every character cell holds two
+// pixels, one above the other.
+namespace venator_tui
+
+/// An unlit key or lightbar.
+const UNLIT: Rgb = Rgb { r: 32, g: 34, b: 38 }
+const WHITE: Rgb = Rgb { r: 255, g: 255, b: 255 }
+/// Shown for keys that are painted one by one.
+const PAINTED: [Rgb; 4] = [Rgb { r: 200, g: 0, b: 255 }, Rgb { r: 255, g: 42, b: 95 }, Rgb { r: 42, g: 123, b: 255 }, Rgb { r: 255, g: 176, b: 32 }]
+
+priv fn part(x: f32) -> u32 { (clamp01(x) * 256.0).to_u32() }
+
+/// How far `x` is into its current turn, 0 to 1. `std.f32.rem_euclid` would
+/// need glibc 2.38; releases have to run with 2.34.
+pub fn turn(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// The colour an effect has at `x`, 0 to 1 from left to right, after `t`
+/// seconds. It gives an idea of the effect, not the firmware's exact timing.
+pub fn pattern(name: str, x: f32, t: f32, c: Rgb) -> Rgb {
+    let middle = std.f32.abs(x - 0.5)
+    let amount: f32 = match name {
+        "off" => return UNLIT,
+        "rainbow" => return hsv_to_rgb(Hsv { h: turn(x - t * 0.2) * 360.0, s: 1.0, v: 1.0 }),
+        "neon" => return hsv_to_rgb(Hsv { h: turn(t * 0.12) * 360.0, s: 1.0, v: 1.0 }),
+        "perkey" => return PAINTED[std.num.min(3, (clamp01(x) * 4.0).to_u64())],
+        "breathing" => 0.5 + 0.5 * std.f32.sin(t * 2.0),
+        "snake" => 1.0 - turn(t * 0.5 - x) * 1.8,
+        "wave" => 0.5 + 0.5 * std.f32.sin((x - t * 0.4) * 6.2831855),
+        "ripple" => 0.5 + 0.5 * std.f32.cos(middle * 22.0 - t * 5.0),
+        "rain" => turn(std.f32.floor(x * 24.0) * 0.618 + t * 0.6),
+        "explosion" => 1.0 - std.f32.abs(middle - turn(t * 0.6) * 0.6) * 6.0,
+        "pulse" => 1.0 - turn(t / 1.2),
+        "stars" => std.f32.max(0.0, std.f32.sin(std.f32.floor(x * 24.0) * 2.4 + t * 2.0) * 3.0 - 2.0),
+        "meteor" => 1.0 - turn(x + t * 0.6) * 2.4,
+        "aura" => 0.55 + 0.45 * std.f32.sin(x * 5.0 + t),
+        "scanner" => 1.0 - std.f32.abs(x - std.f32.abs(turn(t * 0.35) * 2.0 - 1.0)) * 4.0,
+        "strobe" => if turn(t * 2.0) < 0.5 { 1.0 } else { 0.0 },
+        _ => 1.0,
+    }
+    mix(UNLIT, c, part(amount))
+}
+
+/// A light at its brightness. Dimmed, but never so far that it disappears.
+priv fn dimmed(c: Rgb, brightness: u8) -> Rgb { mix(UNLIT, c, 40 + brightness.to_u32() * 216 / 255) }
+
+/// The keyboard's colour at a place, 0 to 1 across and down.
+pub fn keyboard_light(kb: Keyboard, x: f32, y: f32, t: f32) -> Rgb {
+    if kb.mode == "off" { return UNLIT }
+    if kb.mode != "perkey" {
+        let backwards = kb.direction == .Some("left") || kb.direction == .Some("anticlockwise")
+        return dimmed(pattern(kb.mode, x, if backwards { -t } else { t }, kb.color), kb.brightness)
+    }
+    // The cells go down the columns, from left to right.
+    let columns = kb.frame.len() / KEY_ROWS
+    if columns == 0 { return UNLIT }
+    let col = (clamp01(x) * (columns - 1).to_f32()).to_u64()
+    let row = (clamp01(y) * (KEY_ROWS - 1).to_f32()).to_u64()
+    dimmed(kb.frame[col * KEY_ROWS + row], kb.brightness)
+}
+
+/// The lightbar's colour at `x`. `soft` lets the zones run into each other.
+pub fn lightbar_light(bar: Lightbar, x: f32, t: f32, soft: bool) -> Rgb {
+    if bar.mode == "off" { return UNLIT }
+    let n = bar.zones.len()
+    if bar.mode != "zones" || n == 0 { return dimmed(pattern(bar.mode, x, t, bar.color), bar.brightness) }
+    let at = clamp01(x) * n.to_f32()
+    let i = std.num.min(n - 1, at.to_u64())
+    let c = bar.zones[i]
+    if soft {
+        let inside = at - i.to_f32() - 0.5
+        if inside < 0.0 && i > 0 { c = mix(c, bar.zones[i - 1], part(-inside)) }
+        if inside > 0.0 && i + 1 < n { c = mix(c, bar.zones[i + 1], part(inside)) }
+    }
+    dimmed(c, bar.brightness)
+}
+
+/// Where the parts of the laptop are, for a picture of `w` by `h` cells.
+@derive(Copy)
+priv struct Shape {
+    middle: f32
+    half: f32
+    /// The row of the lightbar.
+    bar: u64
+    h: u64
+}
+
+priv fn shape_of(w: u64, h: u64) -> Shape {
+    let half = std.num.min(w, 130).to_f32() * 0.31
+    Shape { middle: (w.to_f32() - 1.0) / 2.0, half, bar: std.num.max(2, (h * 4 + 2) / 11), h }
+}
+
+/// Half the width of the base at a pixel row, and how far down it is, 0 to 1.
+priv fn base_at(s: Shape, y: u64) -> (f32, f32) {
+    let top = s.bar * 2 + 2
+    let down = (y - top).to_f32() / (s.h * 2 - top).to_f32()
+    (s.half * (1.0 + 0.1 * down), down)
+}
+
+/// Rows above the lightbar that still belong to its parts.
+priv fn bar_reach(s: Shape) -> u64 { std.num.min(2, s.bar - 1) }
+
+/// What a click on the picture picks: a part of the lightbar on it or right
+/// above it, all of it further up, where its name is.
+pub fn picture_target(a: App, x: u64, y: u64, w: u64, h: u64) -> Option<Target> {
+    let s = shape_of(w, h)
+    let side = (x.to_f32() - s.middle) / s.half
+    if y <= s.bar {
+        let .Some(bar) = a.bar else { return .None }
+        if side < -1.2 || side > 1.2 { return .None }
+        let n = bar.zones.len()
+        if n == 0 || y + bar_reach(s) < s.bar { return .Some(.Lightbar) }
+        return .Some(.Zone { index: std.num.min(n - 1, (clamp01((side + 1.0) / 2.0) * n.to_f32()).to_u64()) })
+    }
+    if a.kb.is_none() || std.f32.abs(side) > 1.1 { return .None }
+    .Some(.Keyboard)
+}
+
+/// One pixel of the laptop, `.None` where nothing is.
+priv fn laptop_pixel(a: App, s: Shape, x: u64, y: u64) -> Option<Rgb> {
+    let glow = a.prefs.theme != .Terminal && !a.coarse
+    let off = x.to_f32() - s.middle
+    let side = off / s.half
+    let along = (side + 1.0) / 2.0
+    let bar_y = s.bar * 2
+    // The laptop is a little lighter than what it stands on.
+    let ground = ground_rgb(a.prefs.theme)
+    if y >= bar_y + 2 {
+        let (half, down) = base_at(s, y)
+        let away = std.f32.abs(off)
+        if away <= half {
+            let c = mix(mix(ground, WHITE, 34), mix(ground, WHITE, 17), part(down))
+            if a.kb is .Some(kb) && down > 0.08 && down < 0.68 && away < half * 0.9 {
+                // Soft at the edges, like light between the keys.
+                let edge = std.f32.min(std.f32.min((half * 0.9 - away) / 4.0, (down - 0.08) * 9.0), (0.68 - down) * 9.0)
+                return .Some(mix(c, keyboard_light(kb, (off / (half * 0.9) + 1.0) / 2.0, (down - 0.08) / 0.6, a.clock), part(0.35 + 0.65 * clamp01(edge))))
+            }
+            if down > 0.75 && down < 0.97 && away < half * 0.24 { return .Some(mix(ground, WHITE, 44)) }
+            return .Some(c)
+        }
+    } else if y >= bar_y {
+        if std.f32.abs(side) <= 1.0 {
+            let .Some(bar) = a.bar else { return .Some(mix(ground, WHITE, 34)) }
+            let c = lightbar_light(bar, along, a.clock, false)
+            return .Some(if y == bar_y { mix(c, WHITE, 90) } else { c })
+        }
+    }
+    // The light on the table around it.
+    if !glow { return .None }
+    let .Some(bar) = a.bar else { return .None }
+    if bar.mode == "off" { return .None }
+    let beside = std.f32.max(0.0, std.f32.abs(side) - 1.0) * s.half * 0.55
+    let up = y.to_f32() - bar_y.to_f32()
+    if up > 0.0 { up = up * 2.2 }
+    let reach: f32 = if s.h < 9 { 4.2 } else { 6.5 }
+    let strength = 0.62 * std.f32.exp(-std.f32.sqrt(beside * beside + up * up) / reach) * (0.3 + 0.7 * bar.brightness.to_f32() / 255.0)
+    // Nothing is left at the top, where the picture ends.
+    strength *= clamp01(y.to_f32() / bar_y.to_f32() * 1.4)
+    if strength < 0.01 { return .None }
+    .Some(mix(ground, lightbar_light(bar, along, a.clock, true), part(strength)))
+}
+
+priv fn ground_of(theme: ThemeKind) -> terminal.Color { if theme == .Terminal { terminal.Color.Default } else { ink(ground_rgb(theme)) } }
+
+/// Two pixels in one cell. Where they are too alike for some terminals, the
+/// cell has the colour between them instead, which looks nearly the same.
+priv fn put_pair(mut g: terminal.Grid, x: u64, y: u64, up: Option<Rgb>, down: Option<Rgb>, ground: terminal.Color) {
+    let behind: Option<Rgb> = match ground {
+        .Rgb { r: red, g: green, b: blue } => .Some(Rgb { r: red, g: green, b: blue }),
+        _ => .None,
+    }
+    let one: Option<Rgb> = if up.is_some() { up } else { behind }
+    let two: Option<Rgb> = if down.is_some() { down } else { behind }
+    if one is .Some(c) && two is .Some(d) && (up.is_some() || down.is_some()) {
+        if c == d || !far_apart(c, d) {
+            let between = mix(c, d, 128)
+            let _ = terminal.put_str(mut g, x, y, " ", plain(ink(between), ink(between), 0))
+            return
+        }
+    }
+    if up is .Some(c) {
+        if down is .Some(d) {
+            let _ = terminal.put_str(mut g, x, y, "▀", plain(ink(c), ink(d), 0))
+        } else {
+            let _ = terminal.put_str(mut g, x, y, "▀", plain(ink(c), ground, 0))
+        }
+    } else if down is .Some(d) {
+        let _ = terminal.put_str(mut g, x, y, "▄", plain(ink(d), ground, 0))
+    } else {
+        let _ = terminal.put_str(mut g, x, y, " ", plain(ground, ground, 0))
+    }
+}
+
+/// Text on a picture, in black or white, whichever can be read there.
+priv fn put_label(mut g: terminal.Grid, x: u64, y: u64, text: str, behind: Rgb) {
+    let c = if contrast(behind, BLACK) > 6.0 { BLACK } else { WHITE }
+    let _ = terminal.put_str(mut g, x, y, text, plain(ink(c), ink(behind), ui.tokens.ATTR_BOLD))
+}
+
+/// The colour under a label.
+priv fn behind(a: App, s: Shape, x: u64, y: u64) -> Rgb { laptop_pixel(a, s, x, y) ?? ground_rgb(a.prefs.theme) }
+
+/// The laptop with its lights. What is being changed has its name on it.
+priv fn paint_picture(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    let w = area.w.to_u64()
+    let s = shape_of(w, h)
+    let ground = ground_of(a.prefs.theme)
+    let name: str = ""
+    let row: u64 = 0
+    let centre = s.middle
+    match a.target {
+        .Zone { index } => if a.bar is .Some(bar) {
+            let n = bar.zones.len()
+            name = "▸ ${titled(zone_name(index, n))} "
+            row = s.bar - 1
+            centre = s.middle + s.half * ((index.to_f32() * 2.0 + 1.0) / n.to_f32() - 1.0)
+        },
+        .Lightbar => (),
+        _ => if a.kb.is_some() {
+            name = "▸ Keyboard "
+            row = s.bar + 1 + (h - s.bar - 1) * 3 / 8
+        },
+    }
+    let wide = std.text.str_width(name)
+    let from = std.num.max(0, std.f32.round(centre - wide.to_f32() / 2.0).to_i64()).to_u64()
+    for y in 0..h {
+        let at = top + y.to_i64()
+        if at < area.y.to_i64() || at >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w { put_pair(mut g, area.x.to_u64() + x, at.to_u64(), laptop_pixel(a, s, x, y * 2), laptop_pixel(a, s, x, y * 2 + 1), ground) }
+        if y == row && !name.is_empty() && from + wide <= w { put_label(mut g, area.x.to_u64() + from, at.to_u64(), name, behind(a, s, from + wide / 2, y * 2 + 1)) }
+        // The place that picks all of the lightbar has its name on it.
+        if a.bar.is_some() && y + bar_reach(s) + 1 == s.bar {
+            let on = a.target is .Lightbar
+            let text = if on { "▸ Lightbar " } else { "Lightbar" }
+            let room = std.text.str_width(text)
+            let left = (w - std.num.min(w, room)) / 2
+            if on { put_label(mut g, area.x.to_u64() + left, at.to_u64(), text, behind(a, s, left + room / 2, y * 2)) } else {
+                // Written on the light itself.
+                for i in 0..room {
+                    let light = laptop_pixel(a, s, left + i, y * 2 + 1)
+                    let back = if light is .Some(c) { ink(c) } else { ground }
+                    let front = if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(tones(a.prefs.theme).fg) }
+                    let _ = terminal.put_str(mut g, area.x.to_u64() + left + i, at.to_u64(), text[i..i + 1], plain(front, back, 0))
+                }
+            }
+        }
+    }
+}
+
+/// Hue from left to right, from white at the top to the full colour.
+priv fn paint_field(a: App, area: ui.tokens.Area, top: i64, h: u64, focused: bool, mut g: terminal.Grid) {
+    let w = area.w.to_u64()
+    if w < 2 || h == 0 { return }
+    let ground = ground_of(a.prefs.theme)
+    let mark_x = std.f32.round(clamp01(a.hsv.h / 360.0) * (w - 1).to_f32()).to_u64()
+    let mark_y = if h == 1 { 0 } else { std.f32.round(clamp01(a.hsv.s) * (h - 1).to_f32()).to_u64() }
+    for y in 0..h {
+        let at = top + y.to_i64()
+        if at < area.y.to_i64() || at >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w {
+            let hue = x.to_f32() / (w - 1).to_f32() * 360.0
+            let last = (h * 2 - 1).to_f32()
+            let up = hsv_to_rgb(Hsv { h: hue, s: (y * 2).to_f32() / last, v: 1.0 })
+            let down = hsv_to_rgb(Hsv { h: hue, s: (y * 2 + 1).to_f32() / last, v: 1.0 })
+            put_pair(mut g, area.x.to_u64() + x, at.to_u64(), .Some(up), .Some(down), ground)
+        }
+        if y != mark_y { continue }
+        // The marker shows the colour itself, between two brackets.
+        let here = hsv_to_rgb(Hsv { h: a.hsv.h, s: a.hsv.s, v: 1.0 })
+        for side in [0u64, 2] {
+            if mark_x + side < 1 || mark_x + side > w { continue }
+            let text = if side == 0 { "(" } else { ")" }
+            let x = area.x.to_u64() + mark_x + side - 1
+            if focused {
+                let _ = terminal.put_str(mut g, x, at.to_u64(), text, plain(ink(BLACK), ink(WHITE), ui.tokens.ATTR_BOLD))
+            } else {
+                put_label(mut g, x, at.to_u64(), text, here)
+            }
+        }
+        let _ = terminal.put_str(mut g, area.x.to_u64() + mark_x, at.to_u64(), if a.mono { "●" } else { " " }, plain(ink(BLACK), ink(here), 0))
+    }
+}
+
+/// A preview of the target's effect number `i`, in the chosen colour.
+priv fn paint_tile(a: App, i: u64, area: ui.tokens.Area, mut g: terminal.Grid) {
+    let list = a.effects()
+    if i >= list.len() || area.h == 0 { return }
+    let c = hsv_to_rgb(Hsv { h: a.hsv.h, s: a.hsv.s, v: 1.0 })
+    let w = area.w.to_u64()
+    for x in 0..w {
+        let at = (x.to_f32() + 0.5) / w.to_f32()
+        let look = pattern(list[i], at, a.clock, c)
+        if list[i] == "zones" && a.bar is .Some(bar) {
+            let n = bar.zones.len()
+            if n > 0 { look = bar.zones[std.num.min(n - 1, (at * n.to_f32()).to_u64())] }
+        }
+        put_pair(mut g, area.x.to_u64() + x, area.y.to_u64(), .Some(look), .Some(look), ground_of(a.prefs.theme))
+    }
+}

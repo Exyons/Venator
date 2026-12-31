@@ -57,6 +57,7 @@ struct venator_kbd {
  * can hang its own device off /sys/class/venator/.
  */
 struct class *venator_class;
+DEFINE_MUTEX(venator_wmi_lock);
 static DEFINE_IDA(venator_ida);
 
 static const char * const venator_mode_names[PMODE__COUNT] = {
@@ -741,4 +742,4 @@ module_exit(venator_exit);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Predator-Sense Linux contributors");
 MODULE_DESCRIPTION("Acer Predator Helios 16 PH16-71 RGB keyboard driver");
-MODULE_VERSION("1.0");
+MODULE_VERSION("1.1");

@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What a scene looks like, read from its file. Python files are only searched
+// for colours, never run.
+namespace venator_tui
+
+@derive(Eq)
+pub struct Look {
+    /// An effect of the driver, `perkey` with a colour for every cell, `blend`
+    /// from one colour to the next, or `drift`, which is that and moves.
+    /// Empty if the file doesn't say.
+    pub mode: str
+    pub colours: Vec<Rgb>
+    /// The lightbar's effect and colour, if the scene sets it.
+    pub bar: Option<(str, Rgb)>
+}
+
+priv fn no_look() -> Look { Look { mode: "", colours: [], bar: .None } }
+
+/// More than this can't be seen in a small picture.
+const MOST_COLOURS: u64 = 16
+
+priv fn json_look(kind: SceneKind, text: str, keys: Keymap) -> Look fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if kind == .Theme {
+        let look = no_look()
+        if c.opt_field("keyboard")? is .Some(kb) {
+            look.mode = kb.str_or("mode", "static")?
+            look.colours = [parse_rgb(kb.str_or("color", "")?) ?? WHITE]
+        }
+        if c.opt_field("lightbar")? is .Some(bar) { look.bar = .Some((bar.str_or("mode", "static")?, parse_rgb(bar.str_or("color", "")?) ?? WHITE)) }
+        return look
+    }
+    if kind == .Profile {
+        let mode = c.str_or("mode", "static")?
+        let color = parse_rgb(c.str_or("color", "")?.trim()) ?? WHITE
+        if mode != "perkey" { return Look { mode: move mode, colours: [color], bar: .None } }
+        let hex = c.str_or("frame_hex", "")?
+        // Only plain characters can be cut anywhere.
+        let ascii = true
+        for i in 0..hex.len() { if hex.byte(i) >= 128 { ascii = false } }
+        let cells: Vec<Rgb> = Vec.with_capacity(CELLS)
+        while ascii && hex.len() >= (cells.len() + 1) * 6 && cells.len() < CELLS {
+            let at = cells.len() * 6
+            cells.push(parse_rgb("#${hex[at..at + 6]}") ?? BLACK)
+        }
+        for _ in cells.len()..CELLS { cells.push(BLACK) }
+        return Look { mode: move mode, colours: move cells, bar: .None }
+    }
+    let list_of = c.opt_field("keys")?
+    let base = parse_rgb(c.str_or("base_color", "")?)
+    if base.is_none() && list_of.is_none() { return no_look() }
+    let cells = Vec.filled(CELLS, base ?? BLACK)
+    if list_of is .Some(found) {
+        let list = found
+        while list.next_field()? is .Some(f) {
+            let name = std.text.lower(f.key_str()?)
+            let colour = parse_rgb(f.value.as_str()?) ?? BLACK
+            for k in keys.cells { if std.text.lower(k.0) == name && k.1 < cells.len() { cells[k.1] = colour } }
+        }
+    }
+    Look { mode: "perkey", colours: move cells, bar: .None }
+}
+
+/// Every `(r, g, b)` in a text, each 0 to 255.
+priv fn triples(text: str) -> Vec<Rgb> {
+    let out: Vec<Rgb> = []
+    let part: Vec<u32> = []
+    let open = false
+    // The number being read; none yet when it isn't.
+    let number: Option<u32> = .None
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '(' {
+            open = true
+            part = []
+            number = .None
+        } else if open && c >= '0' && c <= '9' {
+            number = .Some(std.num.min(999, (number ?? 0) * 10 + (c - '0').to_u32()))
+        } else if open && (c == ',' || c == ')') {
+            if number is .Some(n) { part.push(n) }
+            number = .None
+            if c == ')' {
+                if part.len() == 3 && part[0] < 256 && part[1] < 256 && part[2] < 256 && out.len() < MOST_COLOURS {
+                    out.push(Rgb { r: part[0].to_u8(), g: part[1].to_u8(), b: part[2].to_u8() })
+                }
+                open = false
+            }
+        } else if open && c != ' ' && c != '\n' {
+            open = false
+        }
+    }
+    out
+}
+
+priv fn python_look(kind: SceneKind, text: str) -> Look {
+    // A file can say which colours to show.
+    let from: Option<u64> = try text.find("\nPREVIEW")
+    let colours: Vec<Rgb> = []
+    if from is .Some(at) {
+        let rest: str = text[at..].clone()
+        let end: Option<u64> = try rest.find("]")
+        colours = triples(rest[..end ?? rest.len()].clone())
+    }
+    if colours.is_empty() { colours = triples(text) }
+    if colours.is_empty() { return if text.contains("hsv_to_rgb") { Look { mode: "rainbow", colours: [WHITE], bar: .None } } else { no_look() } }
+    Look { mode: if kind == .Animation { "drift" } else { "blend" }, colours: move colours, bar: .None }
+}
+
+/// The look of a scene from the text of its file.
+pub fn look_in(kind: SceneKind, file: str, text: str, keys: Keymap) -> Look {
+    if file.ends_with(".py") { return python_look(kind, text) }
+    json_look(kind, text, keys) ?? no_look()
+}
+
+/// The brightest key in a part of the keyboard, or single keys would go missing
+/// in a small picture. Dark keys are as dark as an unlit one, not invisible.
+priv fn brightest(l: Look, left: f32, right: f32, above: f32, below: f32) -> Rgb {
+    let columns = l.colours.len() / KEY_ROWS
+    let best = UNLIT
+    if columns == 0 { return best }
+    let end = std.num.min(columns - 1, (clamp01(right) * columns.to_f32()).to_u64())
+    let last = std.num.min(KEY_ROWS - 1, (clamp01(below) * KEY_ROWS.to_f32()).to_u64())
+    for col in (clamp01(left) * (columns - 1).to_f32()).to_u64()..end + 1 {
+        for line in (clamp01(above) * (KEY_ROWS - 1).to_f32()).to_u64()..last + 1 {
+            // Cells are counted from the bottom row up.
+            let one = l.colours[col * KEY_ROWS + KEY_ROWS - 1 - line]
+            if contrast(one, BLACK) > contrast(best, BLACK) { best = one }
+        }
+    }
+    best
+}
+
+/// A colour of the scene's keyboard, `x` and `y` 0 to 1 across and down.
+pub fn scene_light(l: Look, x: f32, y: f32, t: f32) -> Rgb {
+    let n = l.colours.len()
+    if n == 0 || l.mode.is_empty() { return Rgb { r: 58, g: 62, b: 74 } }
+    if l.mode == "perkey" { return brightest(l, x, x, y, y) }
+    if l.mode != "blend" && l.mode != "drift" { return pattern(l.mode, x, t, l.colours[0]) }
+    if l.mode == "drift" && n == 1 { return pattern("snake", x, t, l.colours[0]) }
+    if l.mode == "blend" {
+        let at = clamp01(x) * (n - 1).to_f32()
+        let i = std.num.min(n - 1, at.to_u64())
+        return mix(l.colours[i], l.colours[std.num.min(n - 1, i + 1)], part(at - i.to_f32()))
+    }
+    // Round and round, so the last colour leads back to the first.
+    let at = turn(x - t * 0.12) * n.to_f32()
+    let i = std.num.min(n - 1, at.to_u64())
+    mix(l.colours[i], l.colours[(i + 1) % n], part(at - i.to_f32()))
+}
+
+/// The name to show. Files use dashes and underscores where people write
+/// spaces; the names of profiles are the user's own.
+pub fn scene_title(s: Scene) -> str {
+    if s.kind == .Profile { return safe_name(s.name) }
+    titled(safe_name(std.text.replace(std.text.replace(s.name, "_", " "), "-", " ")))
+}
+
+/// A pixel of a picture of `w` by `h` cells, two pixels each.
+priv fn scene_pixel(l: Look, x: u64, n: u64, w: u64, h: u64, t: f32) -> Rgb {
+    let across = (x.to_f32() + 0.5) / w.to_f32()
+    // Just short of the next pixel's keys.
+    if l.mode == "perkey" { return brightest(l, x.to_f32() / w.to_f32(), (x.to_f32() + 0.9) / w.to_f32(), n.to_f32() / (h * 2).to_f32(), (n.to_f32() + 0.9) / (h * 2).to_f32()) }
+    if n == 0 && l.bar is .Some(bar) { return pattern(bar.0, across, t, bar.1) }
+    scene_light(l, across, if h == 1 { 0.5 } else { n.to_f32() / (h * 2 - 1).to_f32() }, t)
+}
+
+/// A scene's picture: the lightbar in the first pixels, if the scene sets it,
+/// and the keyboard below.
+priv fn paint_scene(a: App, i: u64, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
+    let list = a.shown()
+    if i >= list.len() || area.w == 0 || h == 0 { return }
+    let l = list[i].look
+    let w = area.w.to_u64()
+    for row in 0..h {
+        let y = top + row.to_i64()
+        if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+        for x in 0..w {
+            put_pair(mut g, area.x.to_u64() + x, y.to_u64(), .Some(scene_pixel(l, x, row * 2, w, h, a.clock)), .Some(scene_pixel(l, x, row * 2 + 1, w, h, a.clock)), ground_of(a.prefs.theme))
+        }
+    }
+}

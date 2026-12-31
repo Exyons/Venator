@@ -39,12 +39,11 @@
 struct venator_usb {
 	struct wmi_device *wdev;
 	struct device     *class_dev;
-	struct mutex       lock;
 };
 
 static struct venator_usb *the_usb;     /* singleton */
 
-/* Caller holds usb->lock, or is the probe. */
+/* Caller holds venator_wmi_lock. */
 static int apge_call(struct venator_usb *usb, u8 method, u8 flags, u8 percent,
 		     u8 reply[4])
 {
@@ -67,6 +66,29 @@ static int apge_call(struct venator_usb *usb, u8 method, u8 flags, u8 percent,
 	return ret;
 }
 
+/* Ask for the state until two replies in a row are the same; see
+ * venator_wmi_lock, which the caller holds.
+ */
+static int apge_get(struct venator_usb *usb, u8 reply[4])
+{
+	bool have_last = false;
+	int i, err = -EIO;
+	u8 last[4];
+
+	for (i = 0; i < VENATOR_WMI_TRIES; i++) {
+		err = apge_call(usb, APGE_GET_FUNCTION, 0, 0, reply);
+		if (err) {
+			have_last = false;
+			continue;
+		}
+		if (have_last && !memcmp(last, reply, sizeof(last)))
+			return 0;
+		memcpy(last, reply, sizeof(last));
+		have_last = true;
+	}
+	return err ? err : -EIO;
+}
+
 static bool percent_is_known(unsigned int percent)
 {
 	return percent == 10 || percent == 20 || percent == 30;
@@ -76,7 +98,7 @@ static bool percent_is_known(unsigned int percent)
 static int usb_charging_get(struct venator_usb *usb)
 {
 	u8 r[4];
-	int err = apge_call(usb, APGE_GET_FUNCTION, 0, 0, r);
+	int err = apge_get(usb, r);
 
 	if (err)
 		return err;
@@ -94,9 +116,9 @@ static ssize_t off_charging_show(struct device *dev,
 	struct venator_usb *usb = dev_get_drvdata(dev);
 	int v;
 
-	mutex_lock(&usb->lock);
+	mutex_lock(&venator_wmi_lock);
 	v = usb_charging_get(usb);
-	mutex_unlock(&usb->lock);
+	mutex_unlock(&venator_wmi_lock);
 	return v < 0 ? v : sysfs_emit(buf, "%d\n", v);
 }
 
@@ -114,13 +136,13 @@ static ssize_t off_charging_store(struct device *dev,
 	if (percent != 0 && !percent_is_known(percent))
 		return -EINVAL;
 
-	mutex_lock(&usb->lock);
+	mutex_lock(&venator_wmi_lock);
 	err = usb_charging_get(usb);
 	if (err >= 0)
 		err = apge_call(usb, APGE_SET_FUNCTION,
 				percent ? USB_CHARGING_ON : USB_CHARGING_OFF,
 				percent ? percent : 10, r);
-	mutex_unlock(&usb->lock);
+	mutex_unlock(&venator_wmi_lock);
 	if (err)
 		return err;
 	if (r[0] != 0) {
@@ -142,7 +164,7 @@ static int venator_usb_probe(struct wmi_device *wdev, const void *ctx)
 {
 	struct venator_usb *usb;
 	u8 r[4];
-	int err;
+	int state, err;
 
 	if (the_usb)
 		return -EBUSY;
@@ -153,15 +175,17 @@ static int venator_usb_probe(struct wmi_device *wdev, const void *ctx)
 	if (!usb)
 		return -ENOMEM;
 	usb->wdev = wdev;
-	mutex_init(&usb->lock);
 
-	err = apge_call(usb, APGE_GET_FUNCTION, 0, 0, r);
+	mutex_lock(&venator_wmi_lock);
+	err = apge_get(usb, r);
+	state = err ? err : usb_charging_get(usb);
+	mutex_unlock(&venator_wmi_lock);
 	if (err) {
 		dev_info(&wdev->dev, "venator: no usb charging control (%d)\n",
 			 err);
 		goto out_free;
 	}
-	err = usb_charging_get(usb);
+	err = state;
 	dev_info(&wdev->dev, "venator: usb charging state %4ph%s\n", r,
 		 err < 0 ? ", not a known layout; disabled" : "");
 	if (err < 0)

@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The few controls the screens are made of.
+namespace venator_tui
+
+// Canvas tags, so a click can be traced back to what was drawn there.
+const TAG_HUE: u32 = 1
+const TAG_BRIGHTNESS: u32 = 3
+const TAG_SPEED: u32 = 4
+const TAG_KEYS: u32 = 5
+const TAG_LOGO: u32 = 6
+const TAG_PICTURE: u32 = 7
+/// The preview of the first effect; the others follow.
+const TAG_TILE: u32 = 200
+/// Says that the screen goes on, in the row below what scrolls.
+priv fn paint_more(a: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid) {
+    for i in 0..d.len() {
+        if !(d.kind[i] is .Scroll) { continue }
+        let area = l.inner[i]
+        if l.content_h[i] <= area.h.to_u64() + a.scroll.to_u64() { return }
+        let text = "↓ more"
+        let edge = a.cols.to_u64() - margin(a).to_u64()
+        let colour = if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(tones(a.prefs.theme).fg) }
+        let _ = terminal.put_str(mut g, edge - std.text.str_width(text), area.y.to_u64() + area.h.to_u64(), text, plain(colour, ground_of(a.prefs.theme), 0))
+        return
+    }
+}
+
+/// The first theme's picture on System.
+const TAG_THEME: u32 = 150
+const TAG_BATTERY: u32 = 140
+/// The first disk's picture.
+const TAG_DISK: u32 = 160
+/// The first scene's picture.
+const TAG_SCENE: u32 = 1000
+/// Added to the tag of a canvas that has the focus.
+const FOCUSED: u32 = 65_536
+
+const LABEL_WIDTH: u16 = 12
+const KEY_ROWS: u64 = 6
+
+/// A tag without the focus.
+pub fn bare(tag: u32) -> u32 { tag % FOCUSED }
+
+/// The colour field is for hue and strength.
+pub fn tag_of(s: Slider) -> u32 {
+    match s {
+        .Hue | .Saturation => TAG_HUE,
+        .Brightness => TAG_BRIGHTNESS,
+        .Speed => TAG_SPEED,
+    }
+}
+
+pub fn slider_of(tag: u32) -> Option<Slider> {
+    match tag {
+        1 => .Some(.Hue),
+        3 => .Some(.Brightness),
+        4 => .Some(.Speed),
+        _ => .None,
+    }
+}
+
+pub struct Chip {
+    pub key: str
+    pub label: str
+    pub on: bool
+    pub action: Action
+    /// Can't be chosen now; clicking it says why.
+    pub dim: bool = false
+    /// Its own colour instead of the theme's.
+    pub tint: Option<ui.tokens.PackedColor> = .None
+}
+
+pub fn Chip.width(c: Chip) -> u16 { (std.text.str_width(c.label) + 2).to_u16() }
+
+/// The text of a choice that isn't active. A terminal's own colours have only
+/// one grey, which is for the locked ones.
+pub fn idle_ink(p: Palette, locked: bool) -> ui.tokens.PackedColor {
+    if locked { p.dim } else if p.muted.raw() == p.dim.raw() { p.fg } else { p.muted }
+}
+
+/// The colour of a choice's text. A locked one is grey and struck through
+/// whatever colour it has otherwise.
+pub fn chip_ink(p: Palette, c: Chip, focused: bool) -> ui.tokens.PackedColor {
+    if c.on { return p.on_accent }
+    if c.dim { return p.dim }
+    // A light terminal would hide its own white.
+    if c.tint is .Some(own) { return if own.raw() == ui.tokens.PackedColor.ansi(7).raw() { p.fg } else { own } }
+    if focused { p.fg } else { idle_ink(p, false) }
+}
+
+/// What is behind it. A locked one has nothing to press.
+priv fn chip_ground(p: Palette, c: Chip, focused: bool, idle: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
+    if c.on { return c.tint ?? p.accent }
+    if focused { p.line } else if c.dim { p.bg } else { idle }
+}
+
+/// A choice's text between spaces, or what stands for its colours without them.
+priv fn chip_text(c: Chip, text: str, mono: bool) -> str { if mono && c.on { "[$text]" } else if mono && c.dim { "($text)" } else { " $text " } }
+
+/// A choice. The active one is filled; without colours it is in brackets.
+pub fn chip(mut v: tui.View<Action>, p: Palette, c: Chip) {
+    let focused = v.is_focused(v.child_id(c.key))
+    v.button(c.key, chip_text(c, c.label, v.color_depth() == .Mono), c.action.clone(),
+        padding: tui.Insets.zero(), foreground: chip_ink(p, c, focused)
+        background: chip_ground(p, c, focused, p.bg), bold: c.on || focused, underline: focused, strike: c.dim && !c.on)
+}
+
+/// A choice as wide as it is told to be, on a track with its neighbours.
+priv fn wide_choice(mut v: tui.View<Action>, p: Palette, c: Chip, text: str, width: u16) {
+    let focused = v.is_focused(v.child_id(c.key))
+    let shown = chip_text(c, text, v.color_depth() == .Mono)
+    let used = std.text.str_width(shown)
+    for _ in used..std.num.max(used, width.to_u64()) { shown.push(" ") }
+    v.button(c.key, shown, c.action.clone(), width: .fixed(width), padding: tui.Insets.zero()
+        foreground: chip_ink(p, c, focused)
+        background: chip_ground(p, c, focused, p.raised), bold: c.on || focused, underline: focused)
+}
+
+/// Choices of one setting beside each other, over the whole width. If the
+/// words don't fit that way, they are plain chips.
+pub fn segments(mut v: tui.View<Action>, p: Palette, chips: Vec<Chip>, width: u16) {
+    if chips.is_empty() { return }
+    let n = chips.len()
+    let used: u16 = 0
+    let widest: u16 = 0
+    for c in chips {
+        used += c.width()
+        widest = std.num.max(widest, c.width())
+    }
+    if used > width { return chip_lines(mut v, p, chips, width) }
+    // Equal ones if the longest fits, else what is left over is shared out.
+    let equal = widest <= width / n.to_u16()
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        for i in 0..n {
+            let room = if equal { share(width, n, i) } else { chips[i].width() + share(width - used, n, i) }
+            let text = ""
+            if v.color_depth() != .Mono { for _ in 0..((room - chips[i].width()) / 2) { text.push(" ") } }
+            text.push(chips[i].label)
+            wide_choice(mut v, p, chips[i], text, room)
+        }
+    }
+}
+
+/// Column `i` of `n` in `width`: what is left over goes to some of them.
+priv fn share(width: u16, n: u64, i: u64) -> u16 { ((i + 1) * width.to_u64() / n - i * width.to_u64() / n).to_u16() }
+
+/// Something that happens when it is clicked, rather than a setting.
+pub fn action_chip(mut v: tui.View<Action>, p: Palette, c: Chip) { wide_choice(mut v, p, c, c.label, c.width()) }
+
+/// Two halves beside each other if there is room, else one below the other.
+pub fn halves(mut v: tui.View<Action>, width: u16, gaps: u64, left: (mut tui.View<Action>, u16) -> (), right: (mut tui.View<Action>, u16) -> ()) {
+    if width < TWO_COLUMNS {
+        left(mut v, width)
+        for _ in 0..gaps { gap(mut v) }
+        right(mut v, width)
+        return
+    }
+    let half = (width - COLUMN_GAP) / 2
+    v.row(width: .Fill, height: .Hug, gap: COLUMN_GAP.to_u8(), align: .Start) { mut v =>
+        v.col(width: .fixed(half), height: .Hug) { mut v => left(mut v, half) }
+        v.col(width: .fixed(width - COLUMN_GAP - half), height: .Hug) { mut v => right(mut v, width - COLUMN_GAP - half) }
+    }
+}
+
+/// Content this wide has two columns.
+const TWO_COLUMNS: u16 = 100
+
+/// Splits chips into rows that fit in `width`.
+pub fn chip_rows(chips: Vec<Chip>, width: u16) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    let used: u16 = 0
+    for i in 0..chips.len() {
+        let w = chips[i].width()
+        if i > start && used.to_u32() + w.to_u32() > width.to_u32() {
+            out.push((start, i))
+            start = i
+            used = 0
+        }
+        used += w
+    }
+    if start < chips.len() { out.push((start, chips.len())) }
+    out
+}
+
+pub fn label(mut v: tui.View<Action>, p: Palette, text: str) {
+    v.text(text, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH))
+}
+
+/// A labelled group of choices, on as many rows as it needs.
+pub fn chip_group(mut v: tui.View<Action>, p: Palette, name: str, chips: Vec<Chip>, width: u16) {
+    let room: u16 = if width > LABEL_WIDTH + 1 { width - LABEL_WIDTH } else { 1 }
+    for r in chip_rows(chips, room) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            label(mut v, p, if r.0 == 0 { name } else { "" })
+            for i in r.0..r.1 { chip(mut v, p, chips[i]) }
+        }
+    }
+}
+
+pub fn slider_row(mut v: tui.View<Action>, p: Palette, a: App, name: str, s: Slider) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        let focused = v.is_focused(v.child_id(name))
+        v.text(name, foreground: if focused { p.fg } else { p.muted }, background: p.bg, width: .fixed(LABEL_WIDTH)
+            bold: focused, underline: focused)
+        v.canvas(name, tag: tag_of(s) + (if focused { FOCUSED } else { 0 }), width: .Fill, height: .fixed(1), focusable: true, background: p.bg)
+        v.text(a.slider(s).1, foreground: p.fg, background: p.bg, width: .fixed(5), align: .End)
+    }
+}
+
+priv fn ink(c: Rgb) -> terminal.Color { terminal.Color.Rgb { r: c.r, g: c.g, b: c.b } }
+
+priv fn plain(fg: terminal.Color, bg: terminal.Color, bits: u16) -> terminal.Style {
+    terminal.Style { fg, bg, attr: terminal.Attr { bits } }
+}
+
+/// The colour a slider's track has at `x`, up to where it is set.
+priv fn track_colour(a: App, s: Slider, x: f32) -> Rgb {
+    let full = if s == .Speed { Rgb { r: 190, g: 194, b: 204 } } else { hsv_to_rgb(Hsv { h: a.hsv.h, s: a.hsv.s, v: 1.0 }) }
+    mix(mix(TRACK, full, 50), full, (x * 256.0).to_u32())
+}
+
+/// The part of a track that isn't used.
+const TRACK: Rgb = Rgb { r: 34, g: 37, b: 46 }
+
+priv fn paint_slider(a: App, s: Slider, area: ui.tokens.Area, focused: bool, mut g: terminal.Grid) {
+    if area.w == 0 || area.h == 0 { return }
+    let last = area.w.to_u64() - 1
+    let knob = std.f32.round(clamp01(a.slider(s).0) * last.to_f32()).to_u64()
+    for i in 0..=last {
+        let x: f32 = if last == 0 { 0.0 } else { i.to_f32() / last.to_f32() }
+        let (at, y) = (area.x.to_u64() + i, area.y.to_u64())
+        if a.mono {
+            let _ = terminal.put_str(mut g, at, y, if i == knob { "●" } else if i < knob { "━" } else { "─" }, plain(terminal.Color.Default, terminal.Color.Default, 0))
+            continue
+        }
+        let c = if i == knob { if focused { WHITE } else { Rgb { r: 205, g: 208, b: 216 } } } else if i < knob { track_colour(a, s, x) } else { TRACK }
+        let _ = terminal.put_str(mut g, at, y, " ", plain(ink(c), ink(c), 0))
+    }
+}
+
+/// The colour a cell shows. Moving effects are only hinted at.
+pub fn cell_colour(kb: Keyboard, cell: u64) -> Rgb {
+    let c = BLACK
+    if kb.mode == "perkey" {
+        if cell < kb.frame.len() { c = kb.frame[cell] }
+    } else if kb.mode == "rainbow" || kb.mode == "neon" {
+        c = hsv_to_rgb(Hsv { h: (cell / KEY_ROWS).to_f32() * 17.0, s: 1.0, v: 1.0 })
+    } else if uses_colour(kb.mode) {
+        c = kb.color
+    }
+    if kb.mode == "off" { return UNLIT }
+    dimmed(c, kb.brightness)
+}
+
+/// Rows from one row of keys to the next. A key covers one and a half of two;
+/// in a low window they touch.
+pub fn key_pitch(a: App) -> u64 { if body_rows(a) >= 24 { 2 } else { 1 } }
+
+/// Rows for all of the keys.
+pub fn keys_tall(a: App) -> u64 { layout_rows(a.keymap) * key_pitch(a) }
+
+/// Whether the gaps between keys can be a picture, see `send_gap`.
+pub fn gap_pictures(a: App) -> bool { a.real_pictures && a.cell_size.0 > 0 && a.cell_size.1 > 1 && a.prefs.theme != .Terminal }
+
+priv fn paint_keys(a: App, area: ui.tokens.Area, top: i64, mut g: terminal.Grid) {
+    let .Some(kb) = a.kb else { return }
+    let fit = keys_fit(a)
+    if area.w < fit.wide { return }
+    let pitch = key_pitch(a)
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    for s in key_spots(a.keymap, fit) {
+        // A key the keymap doesn't have is only an outline of itself.
+        let c = Rgb { r: 28, g: 30, b: 33 }
+        let picked = false
+        if s.cell is .Some(cell) {
+            c = cell_colour(kb, cell)
+            picked = a.key_selected(cell)
+        }
+        let face = c
+        if picked { face = if contrast(c, white) > 1.6 { white } else { BLACK } }
+        let text = if contrast(face, BLACK) > 6.0 { BLACK } else { white }
+        if s.cell.is_none() { text = Rgb { r: 90, g: 92, b: 97 } }
+        // Without colours, a dot shows what is picked.
+        let dot = if a.mono && picked { "●" } else { "" }
+        let label = "$dot${s.label}"
+        if std.text.char_count(label) > s.w { label = "$dot${s.short}" }
+        if std.text.char_count(label) > s.w {
+            label = dot.clone()
+            if dot.is_empty() { for c in std.text.chars(s.short) { if std.text.char_count(label) < s.w { std.text.push_char(mut label, c) } } }
+        }
+        let left = (s.w - std.num.min(s.w, std.text.char_count(label))) / 2
+        let lines = s.rows * pitch
+        let style = plain(ink(text), ink(face), if picked { ui.tokens.ATTR_BOLD } else { 0 })
+        for n in 0..lines {
+            let y = top + (s.row * pitch + n).to_i64()
+            if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
+            let last = pitch > 1 && n + 1 == lines
+            for i in 0..s.w {
+                let x = area.x.to_u64() + s.x + i
+                if !last {
+                    let _ = terminal.put_str(mut g, x, y.to_u64(), " ", style)
+                } else if gap_pictures(a) {
+                    terminal.put_grapheme(mut g, x, y.to_u64(), placeholder(0, 0), plain(ink(tone(GAP_ID)), ink(face), 0))
+                } else if !a.mono {
+                    let _ = terminal.put_str(mut g, x, y.to_u64(), "▀", plain(ink(face), ground_of(a.prefs.theme), 0))
+                }
+            }
+            if n == (lines - 1) / 2 { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + left, y.to_u64(), label, style) }
+        }
+    }
+}
+
+/// Draws the pictures and sliders into the places the layout gave them.
+pub fn paint(a: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid) {
+    if a.message.is_none() && a.notice.is_none() && !a.help { paint_more(a, d, l, mut g) }
+    tui.paint_each_canvas(d, l, mut g) { slot, area, mut g =>
+        let tag = bare(slot.tag)
+        let focused = tag != slot.tag
+        // A picture that is partly scrolled away stays in its place.
+        let top = area.y.to_i64()
+        if tui.canvas_origin(d, l, slot.id) is .Some(at) { top = at.1 }
+        let whole = l.rect[slot.node.to_u64()].h.to_u64()
+        if tag == TAG_KEYS {
+            paint_keys(a, area, top, mut g)
+        } else if tag == TAG_LOGO {
+            paint_logo(accent_of(a.prefs.theme, a.kb), a.prefs.theme, area, mut g)
+        } else if tag == TAG_PICTURE {
+            paint_picture(a, area, top, whole, mut g)
+        } else if tag == TAG_HUE {
+            paint_field(a, area, top, whole, focused, mut g)
+        } else if tag >= TAG_SCENE {
+            paint_scene(a, (tag - TAG_SCENE).to_u64(), area, top, whole, mut g)
+        } else if tag >= TAG_TILE {
+            paint_tile(a, (tag - TAG_TILE).to_u64(), area, mut g)
+        } else if tag >= TAG_DISK {
+            paint_disk(a, (tag - TAG_DISK).to_u64(), area, top, whole, mut g)
+        } else if tag >= TAG_THEME {
+            paint_theme(a, (tag - TAG_THEME).to_u64(), area, top, whole, mut g)
+        } else if tag == TAG_BATTERY {
+            paint_battery(a, area, top, whole, mut g)
+        } else if tag == TAG_CURVE {
+            paint_curve(a, area, top, whole, mut g)
+        } else if tag == TAG_BOOT {
+            paint_boot_logo(a, area, top, whole, mut g)
+        } else if tag >= TAG_FAN {
+            paint_fan(a, (tag - TAG_FAN).to_u64(), area, top, whole, mut g)
+        } else if slider_of(tag) is .Some(s) {
+            paint_slider(a, s, area, focused, mut g)
+        }
+    }
+}

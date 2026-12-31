@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+/// The app on the Power screen.
+priv fn at_power(s: State, cols: u16, rows: u16) -> App {
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(cols, rows)
+    let _ = a.act(.Go { screen: .Power }, 0)
+    a
+}
+
+priv fn on_charger(name: str) -> Action { Action.Policy { battery: false, name: name.clone() } }
+
+priv fn on_battery(name: str) -> Action { Action.Policy { battery: true, name: name.clone() } }
+
+test "policy commands" {
+    let a = at_power(machine(), 80, 40)
+    assert runs(a.act(on_charger("performance"), 0)) == ["power-policy ac performance"]
+    assert a.policy(false) == "performance"
+    let _ = a.receive(done(.None))
+    assert a.policy(false) == "performance"
+    assert runs(a.act(on_battery("quiet"), 0)) == ["power-policy battery quiet"]
+    assert a.policy(true) == "quiet"
+    let _ = a.receive(done(.Some("read-only file")))
+    assert a.policy(true) == "low-power" && a.message == .Some("read-only file")
+}
+
+test "advanced gate" {
+    let a = at_power(machine(), 80, 40)
+    for name in ["balanced-performance", "performance"] {
+        assert a.act(on_battery(name), 0).is_empty()
+        assert (a.message ?? "").contains("Advanced")
+        assert a.policy(true) == "low-power"
+    }
+    let _ = a.act(.ToggleAdvanced, 0)
+    assert runs(a.act(on_battery("performance"), 0)) == ["power-policy battery performance --advanced"]
+    let _ = a.receive(done(.None))
+    assert runs(a.act(on_battery("balanced"), 0)) == ["power-policy battery balanced"]
+    // Someone who chose it before sees it as on.
+    let s = machine()
+    s.policy.battery = "performance"
+    assert at_power(s, 80, 40).advanced
+}
+
+test "damaged policy file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        // What `venator` uses without a file.
+        assert read_state(p).policy == Policy { ac: "balanced", battery: "quiet" }
+        put(tmp.path(), "config/power-policy.json", "{\"ac\": \"performance\", \"battery\": \"low-power\"}")?
+        let s = read_state(p)
+        assert s.policy == Policy { ac: "performance", battery: "low-power" }
+        for text in ["", "{", "[]", "{\"ac\": 3, \"battery\": null}", "nonsense"] {
+            put(tmp.path(), "config/power-policy.json", text)?
+            assert read_state(p).policy == Policy { ac: "balanced", battery: "quiet" }
+        }
+        put(tmp.path(), "config/power-policy.json", "{\"ac\": \"quiet\"}")?
+        // A change by the command shows without a slow reading.
+        assert read_quick(p, s, false).policy == Policy { ac: "quiet", battery: "quiet" }
+    }
+}
+
+test "other power managers are found without running anything" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        assert read_state(p).managers.is_empty()
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "sys/fs/cgroup/system.slice/power-profiles-daemon.service"))?
+        // systemd blocks a service with an empty file, or a link to /dev/null.
+        put(tmp.path(), "units/tuned.service", "")?
+        put(tmp.path(), "units/tlp.service", "[Unit]\n")?
+        assert read_state(p).managers == [("power-profiles-daemon", true), ("tuned", false)]
+    }
+}
+
+test "stopping and allowing other managers" {
+    let s = machine()
+    let a = at_power(s, 80, 40)
+    assert !screen_of(a, 80, 40).contains("Only Venator")
+    s.managers = [("power-profiles-daemon", true)]
+    let b = at_power(s, 80, 40)
+    let t = screen_of(b, 80, 40)
+    assert t.contains("Who sets the power mode") && t.contains("Also power-profiles-daemon") && t.contains("can undo")
+    let stop = click_on(mut t, b, "Only Venator")
+    assert stop == .Some(Action.Managers { stop: true })
+    // It is like that already.
+    assert b.act(.Managers { stop: false }, 0).is_empty()
+    // It asks for a password, so it needs the terminal.
+    let out = b.act(stop ?? Action.Help, 0)
+    assert count(out, "foreground") == 1 && count(out, "run") == 0
+    for e in out { if e is .Foreground { args, .. } { assert args == ["power", "--detach-ppd"] } }
+    s.managers = [("power-profiles-daemon", false)]
+    let c = at_power(s, 80, 40)
+    let u = screen_of(c, 80, 40)
+    assert u.contains("is stopped") && c.act(.Managers { stop: true }, 0).is_empty()
+    let allow = click_on(mut u, c, "Also power-profiles-daemon")
+    assert allow == .Some(Action.Managers { stop: false })
+    for e in c.act(allow ?? Action.Help, 0) { if e is .Foreground { args, .. } { assert args == ["power", "--attach-ppd"] } }
+    // Two of them are named below.
+    s.managers = [("power-profiles-daemon", false), ("tuned", true)]
+    let d = screen_of(at_power(s, 110, 45), 110, 45)
+    assert d.contains("Also other programs") && d.contains("tuned is running")
+}
+
+test "a command that needs the terminal waits for the saves before it" {
+    let s = machine()
+    s.managers = [("tuned", true)]
+    let a = at_power(s, 80, 40)
+    let _ = a.act(on_charger("quiet"), 0)
+    assert count(a.act(.Managers { stop: true }, 0), "foreground") == 0
+    let (_, after) = a.receive(done(.None))
+    assert count(after, "foreground") == 1
+    assert count(a.receive(done(.None)).1, "foreground") == 0
+}
+
+test "stopped fan shows zero" {
+    let s = machine()
+    s.fans = [0, 1763]
+    let t = screen_of(at_power(s, 80, 40), 80, 40)
+    assert t.contains("0 rpm") && t.contains("1763 rpm")
+}
+
+test "fans turn as fast as their speed says" {
+    let s = machine()
+    s.fans = [2000, 4000, 0]
+    let a = at_power(s, 80, 40)
+    assert a.spin(1000 * MS)
+    // Too early for the next picture.
+    assert !a.spin(1010 * MS) && a.deadline() == .Some(1050 * MS)
+    assert a.spin(1050 * MS)
+    assert a.turns[0] > 0.0 && a.turns[2] == 0.0
+    let ratio = a.turns[1] / a.turns[0]
+    assert ratio > 1.99 && ratio < 2.01
+    // After a pause they go on from where they were, without a jump.
+    let before = a.turns[0]
+    assert a.spin(60_000 * MS)
+    assert a.turns[0] - before < 0.1
+}
+
+test "the fastest fan never seems to turn backwards" {
+    let s = machine()
+    s.fans = [100_000]
+    s.on_ac = .Some(false)
+    let a = at_power(s, 80, 40)
+    let _ = a.spin(0)
+    let next = a.deadline() ?? 0
+    assert a.spin(next)
+    // Less than half the way to the next blade.
+    assert a.turns[0] < 0.5 / FAN_BLADES.to_f32()
+}
+
+test "nothing moves when no turning fan is on screen" {
+    let a = at_power(machine(), 80, 40)
+    assert a.spin(0) && a.deadline().is_some()
+    let _ = a.act(.Go { screen: .Battery }, 0)
+    assert !a.spin(1000 * MS) && a.deadline().is_none()
+    let s = machine()
+    s.fans = [0, 0]
+    let still = at_power(s, 80, 40)
+    assert !still.spin(0) && still.deadline().is_none()
+    s.fans = []
+    let none = at_power(s, 80, 40)
+    assert !none.spin(0) && none.deadline().is_none()
+}
+
+test "a turning fan looks different, a stopped one doesn't" {
+    let s = machine()
+    s.fans = [2243]
+    let a = at_power(s, 80, 40)
+    let _ = a.spin(0)
+    let first = screen_of(a, 80, 40).text()
+    assert a.spin(50 * MS) && screen_of(a, 80, 40).text() != first
+    // Every blade is alike, so a turn by one blade looks the same.
+    for y in 0..24 { for x in 0..24 { assert fan_dot(x.to_f32() - 11.5, y.to_f32() - 11.5, 0.03) == fan_dot(x.to_f32() - 11.5, y.to_f32() - 11.5, 1.03) } }
+    assert fan_dot(0.5, 0.5, 0.0) && !fan_dot(11.5, 11.5, 0.0)
+}
+
+test "a fan scrolled half out of view stays in its place" {
+    let a = at_power(machine(), 60, 20)
+    for by in 0..30 {
+        let _ = a.act(.Scroll { by: 1 }, 0)
+        let t = screen_of(a, 60, 20)
+        // The frame around it is never painted over.
+        assert t.contains("Lights  Keyboard  Scenes  Power") && t.contains("Mode Eco")
+    }
+}
+
+test "every temperature is listed" {
+    let s = machine()
+    s.temps = [("cpu", 48), ("gpu", 85), ("chassis", 41), ("cpu_pkg", 93), ("nvme", 42), ("nvme", 39)]
+    let t = screen_of(at_power(s, 80, 40), 80, 40)
+    for text in ["CPU package", "Chassis", "SSD", "85°", "93°", "39°"] { assert t.contains(text) }
+    let p = palette(ThemeKind.Red)
+    assert heat(79, p) == p.fg && heat(80, p) == p.warn && heat(89, p) == p.warn && heat(90, p) == p.error
+}
+
+test "Power fits every size" {
+    provide { std.sys.Host } {
+        let s = machine()
+        s.managers = [("power-profiles-daemon", true)]
+        s.temps = [("cpu", 48), ("gpu", 44), ("chassis", 41), ("cpu_pkg", 51), ("nvme", 42)]
+        let sizes: Vec<(u16, u16)> = [(60, 20), (80, 40), (80, 24), (120, 40), (200, 50)]
+        for size in sizes {
+            let a = at_power(s, size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            for text in ["On charger", "On battery", "Advanced", "1782 rpm", "44°", "Chassis", "For everyday use", "Longest battery life"] {
+                if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
+                assert t.contains(text)
+            }
+            let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+            for i in issues { std.sys.Stdio.eprintln(i.message) }
+            assert issues.is_empty()
+        }
+        // The warning about another power manager needs no scrolling.
+        assert screen_of(at_power(s, 80, 24), 80, 24).contains("Only Venator")
+    }
+}
+
+test "a machine without fans, power modes or a battery" {
+    let s = machine()
+    s.fans = []
+    s.temps = []
+    s.profiles = []
+    s.profile = .None
+    let t = screen_of(at_power(s, 80, 40), 80, 40)
+    assert !t.contains("rpm") && !t.contains("°") && !t.contains("On charger")
+    assert t.contains("no power modes")
+}
+
+test "Enter after opening Power changes nothing" {
+    let a = at_power(machine(), 80, 40)
+    let t = screen_of(a, 80, 40)
+    start_focus(a, mut t.rt)
+    assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) == .Some(on_charger("balanced"))
+}
+
+test "the modes on every screen are gated on battery too" {
+    let s = machine()
+    s.on_ac = .Some(false)
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    for name in ["balanced-performance", "performance"] {
+        assert a.act(.Power { name: name.clone() }, 0).is_empty()
+        assert (a.message ?? "").contains("Advanced") && a.power() == "balanced"
+    }
+    assert runs(a.act(.Power { name: "low-power" }, 0)) == ["power low-power"]
+    let _ = a.receive(done(.None))
+    let _ = a.act(.ToggleAdvanced, 0)
+    assert runs(a.act(.Power { name: "performance" }, 0)) == ["power performance"]
+}
+
+test "on the charger, or without a known one, every mode works" {
+    for ac in [Option<bool>.Some(true), Option<bool>.None] {
+        let s = machine()
+        s.on_ac = ac
+        let a = App.new(s, Prefs.defaults(), small_keymap())
+        assert runs(a.act(.Power { name: "performance" }, 0)) == ["power performance"]
+    }
+}
+
+test "a fan is round, whatever the shape of the terminal's cells" {
+    for aspect in [1.6f32, 1.9, 2.0, 2.2, 2.5] {
+        for rows in [FAN_ROWS, 8, FAN_ROWS_LARGE] {
+            let cols = fan_columns(rows, aspect)
+            // One dot is one unit wide.
+            let tall = aspect / 2.0
+            let radius = rows.to_f32() * 2.0 * tall
+            // In every direction the outermost dot is as far away.
+            for i in 0..48 {
+                let angle = i.to_f32() / 48.0 * FULL_TURN
+                let far: f32 = 0.0
+                for y in 0..rows.to_u64() * 4 {
+                    for x in 0..cols.to_u64() * 2 {
+                        let (dx, dy) = fan_spot(x, y, cols.to_u64(), rows.to_u64(), aspect)
+                        if !fan_dot(dx, dy, 0.3) { continue }
+                        let off = std.f32.abs(std.f32.rem_euclid(std.f32.atan2(dy, dx) - angle + FULL_TURN / 2.0, FULL_TURN) - FULL_TURN / 2.0)
+                        if off < 0.12 { far = std.f32.max(far, std.f32.sqrt(dx * dx + dy * dy) / 12.0 * radius) }
+                    }
+                }
+                assert far > radius - 1.9 && far <= radius
+            }
+        }
+    }
+}
+
+test "the shape of a cell" {
+    let ws = terminal.Winsize { ws_row: 45, ws_col: 110, ws_xpixel: 1100, ws_ypixel: 990 }
+    assert cell_aspect(ws) > 2.19 && cell_aspect(ws) < 2.21
+    // Many terminals don't say.
+    ws.ws_xpixel = 0
+    assert cell_aspect(ws) == 2.0
+    ws.ws_xpixel = 60_000
+    assert cell_aspect(ws) == 2.0
+}
+
+test "each power mode has its own colour, readable in every theme" {
+    let all: [str; 5] = ["low-power", "quiet", "balanced", "balanced-performance", "performance"]
+    for (theme, _) in THEMES {
+        let p = palette(theme)
+        for i in 0..5 {
+            let .Some(mine) = mode_ink(all[i], theme) else { fail std.NotFound {} }
+            for j in 0..i { assert (mode_ink(all[j], theme) ?? p.bg).raw() != mine.raw() }
+            assert mine.raw() != p.dim.raw() && mine.raw() != p.bg.raw()
+        }
+        if theme == .Terminal { continue }
+        for raw in all { assert contrast(mode_rgb(raw, theme), ground_rgb(theme)) >= 4.5 }
+    }
+    // Green, white, blue, pink and violet.
+    let c = mode_rgb("low-power", .Keyboard)
+    assert c.g > c.r && c.g > c.b
+    let w = mode_rgb("quiet", .Keyboard)
+    assert w.r > 230 && w.g > 230 && w.b > 230
+    let b = mode_rgb("balanced", .Keyboard)
+    assert b.b > b.r && b.b > b.g && b.r < 120
+    let k = mode_rgb("balanced-performance", .Keyboard)
+    assert k.r > k.b && k.b > k.g
+    let u = mode_rgb("performance", .Keyboard)
+    assert u.b > u.r && u.r > u.g
+}
+
+test "locked modes can't be taken for ones that can be chosen" {
+    let s = machine()
+    s.on_ac = .Some(false)
+    let a = at_power(s, 110, 45)
+    for (theme, _) in THEMES {
+        let p = palette(theme)
+        let free = Chip { key: "a", label: "a", on: false, action: .Help, tint: mode_ink("performance", theme) }
+        let shut = Chip { key: "a", label: "a", on: false, action: .Help, dim: true, tint: mode_ink("performance", theme) }
+        assert chip_ink(p, free, false).raw() == (mode_ink("performance", theme) ?? p.bg).raw()
+        assert chip_ink(p, shut, false).raw() == p.dim.raw() && chip_ink(p, shut, true).raw() == p.dim.raw()
+    }
+    // Said in words where there is room, and marked without colours.
+    assert screen_of(a, 110, 45).contains("Locked")
+    let mono = mono_of(a, 110, 45)
+    assert mono.contains("(Turbo)") && mono.contains("(Performance)") && !mono.contains("(Eco)")
+    let _ = a.act(.ToggleAdvanced, 0)
+    assert !screen_of(a, 110, 45).contains("Locked") && !mono_of(a, 110, 45).contains("(Turbo)")
+}
+
+test "the terminal's white is never used for text, which a light one would hide" {
+    let p = palette(.Terminal)
+    let c = Chip { key: "a", label: "Quiet", on: false, action: .Help, tint: mode_ink("quiet", .Terminal) }
+    assert chip_ink(p, c, false).raw() == p.fg.raw()
+}
+
+test "the power modes can be read in the lists of every theme" {
+    for (theme, _) in THEMES {
+        for raw in ["low-power", "quiet", "balanced", "balanced-performance", "performance"] {
+            assert contrast(mode_rgb(raw, theme), tones(theme).raised) >= 4.5
+            assert contrast(mode_rgb(raw, theme), ground_rgb(theme)) >= 4.5
+        }
+        assert contrast(tones(theme).muted, tones(theme).raised) >= 4.5
+    }
+}

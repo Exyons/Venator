@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+@derive(Copy, Eq)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
+
+/// The value of one hex digit, or `.None`.
+pub fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Reads `RRGGBB`, with or without a leading `#`.
+pub fn parse_rgb(text: str) -> Option<Rgb> {
+    let from: u64 = if text.starts_with("#") { 1 } else { 0 }
+    if text.len() != from + 6 { return .None }
+    let v: Vec<u8> = []
+    for i in 0..3 {
+        let .Some(hi) = hex_digit(text.byte(from + i * 2)) else { return .None }
+        let .Some(lo) = hex_digit(text.byte(from + i * 2 + 1)) else { return .None }
+        v.push(hi * 16 + lo)
+    }
+    .Some(Rgb { r: v[0], g: v[1], b: v[2] })
+}
+
+pub fn push_hex_byte(mut out: str, b: u8) {
+    let digits: str = "0123456789abcdef"
+    let hi = (b >> 4).to_u64()
+    let lo = (b & 15).to_u64()
+    out.push(digits[hi..hi + 1])
+    out.push(digits[lo..lo + 1])
+}
+
+/// `rrggbb`.
+pub fn Rgb.digits(c: Rgb) -> str {
+    let out: str = ""
+    push_hex_byte(mut out, c.r)
+    push_hex_byte(mut out, c.g)
+    push_hex_byte(mut out, c.b)
+    out
+}
+
+/// `#rrggbb`.
+pub fn Rgb.hex(c: Rgb) -> str { "#${c.digits()}" }
+
+/// Hue 0..360, saturation and value 0..1.
+@derive(Copy, Eq)
+pub struct Hsv { pub h: f32, pub s: f32, pub v: f32 }
+
+/// Greys have no hue and black has no saturation either, so those come from
+/// `keep`: dragging brightness to zero and back must not lose the colour.
+pub fn hsv_from_rgb(c: Rgb, keep: Hsv) -> Hsv {
+    let r = c.r.to_f32() / 255.0
+    let g = c.g.to_f32() / 255.0
+    let b = c.b.to_f32() / 255.0
+    let hi = std.f32.max(r, std.f32.max(g, b))
+    let lo = std.f32.min(r, std.f32.min(g, b))
+    let span = hi - lo
+    if hi == 0.0 { return Hsv { h: keep.h, s: keep.s, v: 0.0 } }
+    if span == 0.0 { return Hsv { h: keep.h, s: 0.0, v: hi } }
+    let sixth: f32 = if hi == r { (g - b) / span } else if hi == g { (b - r) / span + 2.0 } else { (r - g) / span + 4.0 }
+    let h = sixth * 60.0
+    if h < 0.0 { h += 360.0 }
+    Hsv { h, s: span / hi, v: hi }
+}
+
+priv fn unit(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+
+priv fn to_level(x: f32) -> u8 { std.f32.round(unit(x) * 255.0).to_u8() }
+
+pub fn hsv_to_rgb(c: Hsv) -> Rgb {
+    let s = unit(c.s)
+    let v = unit(c.v)
+    let sixth = c.h / 60.0
+    sixth = sixth - std.f32.floor(sixth / 6.0) * 6.0
+    let part = std.f32.floor(sixth)
+    let f = sixth - part
+    let low = to_level(v * (1.0 - s))
+    let down = to_level(v * (1.0 - s * f))
+    let up = to_level(v * (1.0 - s * (1.0 - f)))
+    let top = to_level(v)
+    match part.to_u8() {
+        0 => Rgb { r: top, g: up, b: low },
+        1 => Rgb { r: down, g: top, b: low },
+        2 => Rgb { r: low, g: top, b: up },
+        3 => Rgb { r: low, g: down, b: top },
+        4 => Rgb { r: up, g: low, b: top },
+        _ => Rgb { r: top, g: low, b: down },
+    }
+}
+
+priv fn linear(level: u8) -> f64 {
+    let x = level.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn luminance(c: Rgb) -> f64 {
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// The WCAG contrast ratio, 1 to 21.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+/// Mixes `by`/256 of `to` into `from`.
+pub fn mix(from: Rgb, to: Rgb, by: u32) -> Rgb {
+    let keep = 256 - std.num.min(by, 256)
+    let add = 256 - keep
+    Rgb {
+        r: ((from.r.to_u32() * keep + to.r.to_u32() * add) / 256).to_u8()
+        g: ((from.g.to_u32() * keep + to.g.to_u32() * add) / 256).to_u8()
+        b: ((from.b.to_u32() * keep + to.b.to_u32() * add) / 256).to_u8()
+    }
+}
+
+/// `c`, lightened only as far as needed to read it on `bg`.
+/// Some terminals change the colour of a character that is closer to its
+/// background than 4.5. This leaves room for rounding.
+const FAR: f64 = 4.6
+
+/// Whether both colours can be used in one character.
+pub fn far_apart(a: Rgb, b: Rgb) -> bool {
+    // Pictures ask this for every cell, and nearly always about neighbours in
+    // a gradient. Even next to black, 100 steps are a contrast of 3.5.
+    if away(a.r, b.r) < 100 && away(a.g, b.g) < 100 && away(a.b, b.b) < 100 { return false }
+    contrast(a, b) >= FAR
+}
+
+priv fn away(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
+
+pub fn readable(c: Rgb, bg: Rgb) -> Rgb {
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    let by: u32 = 0
+    while by < 256 {
+        let lighter = mix(c, white, by)
+        if far_apart(lighter, bg) { return lighter }
+        by += 16
+    }
+    white
+}

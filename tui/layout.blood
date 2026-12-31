@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where each key is on the PH16-71, as PredatorSense draws it.
+namespace venator_tui
+
+/// Row, name in the keymap, label, shorter label, width. A normal key is 16
+/// wide and every row adds up to 240.
+const MAIN_KEYS: [(u64, str, str, str, u64); 75] = [
+    (0, "Esc", "Esc", "Es", 15), (0, "F1", "F1", "1", 15), (0, "F2", "F2", "2", 15), (0, "F3", "F3", "3", 15)
+    (0, "F4", "F4", "4", 15), (0, "F5", "F5", "5", 15), (0, "F6", "F6", "6", 15), (0, "F7", "F7", "7", 15)
+    (0, "F8", "F8", "8", 15), (0, "F9", "F9", "9", 15), (0, "F10", "F10", "10", 15), (0, "F11", "F11", "11", 15)
+    (0, "F12", "F12", "12", 15), (0, "PrtSc", "Prt", "Pr", 15), (0, "Ins", "Ins", "In", 15), (0, "Del", "Del", "De", 15)
+
+    (1, "`", "`", "", 16), (1, "1", "1", "", 16), (1, "2", "2", "", 16), (1, "3", "3", "", 16), (1, "4", "4", "", 16)
+    (1, "5", "5", "", 16), (1, "6", "6", "", 16), (1, "7", "7", "", 16), (1, "8", "8", "", 16), (1, "9", "9", "", 16)
+    (1, "0", "0", "", 16), (1, "Minus", "-", "", 16), (1, "=", "=", "", 16), (1, "Backspace", "Back", "", 32)
+
+    (2, "Tab", "Tab", "", 24), (2, "Q", "Q", "", 16), (2, "W", "W", "", 16), (2, "E", "E", "", 16), (2, "R", "R", "", 16)
+    (2, "T", "T", "", 16), (2, "Y", "Y", "", 16), (2, "U", "U", "", 16), (2, "I", "I", "", 16), (2, "O", "O", "", 16)
+    (2, "P", "P", "", 16), (2, "[", "[", "", 16), (2, "]", "]", "", 16), (2, "\\", "\\", "", 24)
+
+    (3, "CapsLock", "Caps", "", 28), (3, "A", "A", "", 16), (3, "S", "S", "", 16), (3, "D", "D", "", 16), (3, "F", "F", "", 16)
+    (3, "G", "G", "", 16), (3, "H", "H", "", 16), (3, "J", "J", "", 16), (3, "K", "K", "", 16), (3, "L", "L", "", 16)
+    (3, ";", ";", "", 16), (3, "'", "'", "", 16), (3, "Return", "Enter", "", 36)
+
+    (4, "LShift", "Shift", "", 36), (4, "Z", "Z", "", 16), (4, "X", "X", "", 16), (4, "C", "C", "", 16), (4, "V", "V", "", 16)
+    (4, "B", "B", "", 16), (4, "N", "N", "", 16), (4, "M", "M", "", 16), (4, ",", ",", "", 16), (4, ".", ".", "", 16)
+    (4, "/", "/", "", 16), (4, "RShift", "Shift", "Sh", 28), (4, "Up", "↑", "", 16)
+
+    (5, "Ctrl", "Ctl", "Ct", 16), (5, "Fn", "Fn", "", 16), (5, "Windows", "Win", "Wi", 16), (5, "LAlt", "Alt", "Al", 16)
+    (5, "Space", "", "", 80)
+]
+
+/// The keys right of the space bar, and the block on the right: row, column
+/// (its first is 0), name, label, shorter label. Columns below 0 count in
+/// normal keys back from the end of the main block.
+const PAD_KEYS: [(u64, i64, str, str, str); 28] = [
+    (5, -6, "RAlt", "Alt", "Al"), (5, -5, "Options", "≡", ""), (5, -4, "RCtrl", "Ctrl", "Ct"), (5, -2, "Left", "←", ""), (5, -1, "Down", "↓", "")
+    (0, 0, "Backward", "|<", ""), (0, 1, "PlayPause", "▶", ""), (0, 2, "Forward", ">|", ""), (0, 3, "Power", "Pwr", "Pw")
+    (1, 0, "Predator", "Prd", "Pr"), (1, 1, "NumLk", "Num", "Nu"), (1, 2, "Num/", "/", ""), (1, 3, "*", "*", "")
+    (2, 0, "Num7", "7", ""), (2, 1, "Num8", "8", ""), (2, 2, "Num9", "9", ""), (2, 3, "-", "-", "")
+    (3, 0, "Num4", "4", ""), (3, 1, "Num5", "5", ""), (3, 2, "Num6", "6", ""), (3, 3, "+", "+", "")
+    (4, 0, "Num1", "1", ""), (4, 1, "Num2", "2", ""), (4, 2, "Num3", "3", ""), (4, 3, "NumEnter", "Ent", "En")
+    (5, 0, "Right", "→", ""), (5, 1, "Num0", "0", ""), (5, 2, "Num.", ".", "")
+]
+
+/// The minus key is missing from the keymap. This is the only cell in its
+/// row without a key, between `0` and `=`.
+pub const MINUS_CELL: u64 = 70
+
+/// A key's face, in columns and key rows.
+pub struct Spot {
+    /// Missing when the keymap doesn't have the key.
+    pub cell: Option<u64>
+    pub label: str
+    pub short: str
+    pub x: u64
+    pub w: u64
+    pub row: u64
+    /// Enter on the number pad covers two rows.
+    pub rows: u64
+}
+
+/// How the keys use the window's width. The last column of `wide` is empty.
+@derive(Copy)
+pub struct KeyFit {
+    /// Columns for all of the main block.
+    pub main: u64
+    /// Columns between it and the block on the right.
+    pub gap: u64
+    /// Columns for a key of the block on the right, 3 to 6.
+    pub scale: u64
+    pub wide: u16
+    pub left: u16
+}
+
+/// Fills the width of the screen's content. In a small window the keys use its
+/// margins as well.
+pub fn keys_fit(a: App) -> KeyFit {
+    let room = (if a.cols < 80 { a.cols - 1 } else { content_width(a) + 1 }).to_u64()
+    let scale: u64 = 6
+    while scale > 3 && 19 * scale > room { scale -= 1 }
+    let gap: u64 = if scale == 3 { 1 } else { std.num.max(2, std.num.min(4, room - 19 * scale)) }
+    KeyFit { main: room - 4 * scale - gap, gap, scale, wide: room.to_u16(), left: (a.cols + 1 - room.to_u16()) / 2 }
+}
+
+/// The column where something in the main block starts, which is 240 wide in
+/// the tables above. Rounded up, so neighbours always meet.
+priv fn KeyFit.column(f: KeyFit, at: u64) -> u64 { (at * f.main + 239) / 240 }
+
+priv fn cell_named(m: Keymap, name: str) -> Option<u64> {
+    let taken = false
+    for k in m.cells {
+        if k.0 == name { return .Some(k.1) }
+        if k.1 == MINUS_CELL { taken = true }
+    }
+    if name == "Minus" && !taken { .Some(MINUS_CELL) } else { .None }
+}
+
+/// Every key. Those that the layout doesn't know go below it.
+pub fn key_spots(m: Keymap, fit: KeyFit) -> Vec<Spot> {
+    let scale = fit.scale
+    let out: Vec<Spot> = []
+    let row: u64 = 99
+    let at: u64 = 0
+    for k in MAIN_KEYS {
+        if k.0 != row {
+            row = k.0
+            at = 0
+        }
+        let x = fit.column(at)
+        at += k.4
+        let end = fit.column(at)
+        out.push(Spot { cell: cell_named(m, k.1), label: k.2.clone(), short: k.3.clone(), x, w: end - x - 1, row, rows: 1 })
+    }
+    for k in PAD_KEYS {
+        let keys: u64 = if k.2 == "RCtrl" { 2 } else { 1 }
+        let x = fit.main + fit.gap + (if k.1 < 0 { 0 } else { k.1.to_u64() * scale })
+        // It is beside the other arrows, not in line with the number pad.
+        if k.2 == "Right" { x = fit.main }
+        let end = x + scale
+        if k.1 < 0 {
+            let from = (15 + k.1).to_u64()
+            x = fit.column(from * 16)
+            end = fit.column((from + keys) * 16)
+        }
+        out.push(Spot { cell: cell_named(m, k.2), label: k.3.clone(), short: k.4.clone(), x, w: end - x - 1, row: k.0, rows: if k.2 == "NumEnter" { 2 } else { 1 } })
+    }
+    let i: u64 = 0
+    for k in m.cells {
+        let known = false
+        for s in MAIN_KEYS { if s.1 == k.0 { known = true } }
+        for s in PAD_KEYS { if s.2 == k.0 { known = true } }
+        if known { continue }
+        let label = ""
+        for c in std.text.chars(k.0) { if std.text.char_count(label) < scale - 1 { std.text.push_char(mut label, c) } }
+        out.push(Spot { cell: .Some(k.1), label: move label, short: "", x: i % 19 * scale, w: scale - 1, row: KEY_ROWS + i / 19, rows: 1 })
+        i += 1
+    }
+    out
+}
+
+/// How many rows of keys there are.
+pub fn layout_rows(m: Keymap) -> u64 {
+    let n = KEY_ROWS
+    for s in key_spots(m, KeyFit { main: 45, gap: 1, scale: 3, wide: 58, left: 0 }) { n = std.num.max(n, s.row + s.rows) }
+    n
+}
+
+/// The key under a position in the drawing, `.None` between keys. The empty
+/// row below a key belongs to it.
+pub fn cell_at(m: Keymap, x: u16, y: u16, fit: KeyFit, pitch: u64) -> Option<u64> {
+    if pitch == 0 { return .None }
+    let row = y.to_u64() / pitch
+    for s in key_spots(m, fit) {
+        if row >= s.row && row < s.row + s.rows && x.to_u64() >= s.x && x.to_u64() < s.x + s.w { return s.cell }
+    }
+    .None
+}

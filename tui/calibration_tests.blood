@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+/// A machine that is calibrating its battery.
+priv fn calibrating(status: str, percent: u8) -> State {
+    let s = machine()
+    s.battery.calibrating = .Some(true)
+    s.battery.status = status.clone()
+    s.battery.percent = .Some(percent)
+    s
+}
+
+test "the calibration step follows the battery" {
+    let a = at_screen(machine(), .Battery, 110, 45)
+    assert a.cal_stage() == .Idle
+    let _ = a.act(set(.Calibration, 1), 0)
+    let _ = a.act(.Answer { yes: true }, 0)
+    let _ = a.receive(done(.None))
+    // Started here, so the first charging is step 1.
+    let _ = a.receive(.Read { state: calibrating("Charging", 90) })
+    assert a.cal_stage() == .First && screen_of(a, 110, 45).contains("Step 1 of 3, charging: 90%")
+    let _ = a.receive(.Read { state: calibrating("Discharging", 43) })
+    assert a.cal_stage() == .Drain && screen_of(a, 110, 45).contains("Step 2 of 3, draining: 43%")
+    let _ = a.receive(.Read { state: calibrating("Charging", 20) })
+    assert a.cal_stage() == .Last && screen_of(a, 110, 45).contains("Step 3 of 3, charging: 20%")
+    let _ = a.receive(.Read { state: calibrating("Full", 100) })
+    assert screen_of(a, 110, 45).contains("Done") && screen_of(a, 110, 45).contains("Stop it to finish")
+    let _ = a.receive(.Read { state: machine() })
+    assert a.cal_stage() == .Idle
+    // The next one starts from the beginning.
+    let _ = a.receive(.Read { state: calibrating("Charging", 60) })
+    assert a.cal_stage() == .Either
+}
+
+test "a calibration that was already running isn't guessed at" {
+    let a = at_screen(calibrating("Charging", 43), .Battery, 110, 45)
+    assert a.cal_stage() == .Either
+    let t = screen_of(a, 110, 45)
+    assert t.contains("Step 1 or 3, charging: 43%") && t.contains("Stop it") && !t.contains("Done")
+    // Without the charger the battery drains for another reason.
+    let s = calibrating("Discharging", 43)
+    s.on_ac = .Some(false)
+    let b = at_screen(s, .Battery, 110, 45)
+    assert b.cal_stage() == .Either && screen_of(b, 110, 45).contains("Connect the charger")
+}
+
+test "the calibration curve goes up, down and up again" {
+    assert cal_level(0.0, 60) == 60.0 && cal_level(1.0, 60) == 100.0
+    assert cal_level(0.33, 60) > 99.0 && cal_level(0.5, 60) == 50.0 && cal_level(0.67, 60) < 3.0
+    // Where a charge is on it.
+    assert cal_places(.First, 80, 60) == [1.0 / 6.0] && cal_places(.Drain, 50, 60) == [0.5]
+    assert cal_places(.Last, 100, 60) == [1.0] && cal_places(.Either, 100, 100).len() == 2
+    assert cal_places(.Idle, 50, 50).is_empty()
+}
+
+test "the calibration steps are named wherever there is room" {
+    for size in [(80u16, 24u16), (93, 45), (110, 45), (190, 47)] {
+        for s in [machine(), calibrating("Discharging", 43)] {
+            let a = at_screen(s, .Battery, size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            for text in ["1 Charge to 100%", "2 Drain", "3 Charge again"] { assert t.contains(text) }
+            assert canvas_at(t, TAG_CURVE).h >= 2
+            let .Some(body) = body_of(t.rt) else { fail std.NotFound {} }
+            assert body.1 <= body.0.h.to_u64() && tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
+        }
+    }
+    // Without colours the words are enough.
+    assert mono_of(at_screen(machine(), .Battery, 80, 40), 80, 40).contains("2 Drain")
+}
+
+test "calibration says when it can't start" {
+    let s = machine()
+    s.on_ac = .Some(false)
+    let t = screen_of(at_screen(s, .Battery, 110, 45), 110, 45)
+    assert t.contains("Connect the charger first")
+}
+
+test "the calibration curve has no big steps in any theme" {
+    let parts: [str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    for (theme, _) in THEMES {
+        for s in [machine(), calibrating("Discharging", 43), calibrating("Charging", 43)] {
+            let a = at_screen(s, .Battery, 126, 40)
+            a.prefs.theme = theme
+            let t = screen_of(a, 126, 40)
+            let at = canvas_at(t, TAG_CURVE)
+            let (w, h) = (at.w.to_u64(), at.h.to_u64())
+            assert h >= 4
+            let marks: Vec<u64> = []
+            for m in cal_places(a.cal_stage(), a.hw.battery.percent ?? 0, a.cal_origin()) { marks.push(std.num.min(w - 1, (m * w.to_f32()).to_u64())) }
+            for x in 0..w {
+                if marks.contains(x) { continue }
+                let high: u64 = 0
+                for y in 0..h {
+                    let text = terminal.cell_text(t.rt.grid, at.x.to_u64() + x, at.y.to_u64() + y)
+                    for i in 1u64..9 { if text == parts[i] { high += i } }
+                }
+                let wanted = cal_level((x.to_f32() + 0.5) / w.to_f32(), a.cal_origin()) / 100.0 * (h * 8).to_f32()
+                assert std.f32.abs(high.to_f32() - std.num.max(wanted, 1.0)) < 1.0
+            }
+        }
+    }
+}

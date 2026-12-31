@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The laptop picture, the colour field, the effect tiles and their movement.
+namespace venator_tui
+
+/// Everything drawn, as a terminal without colours shows it: choices are in
+/// brackets there.
+priv fn mono_of(a: App, cols: u16, rows: u16) -> str {
+    let t = tui.TestApp.new_mono<Action>(cols, rows)
+    show(mut t, a)
+    t.text()
+}
+
+priv fn press_at(a: App, mut t: tui.TestApp<Action>, x: u16, y: u16) -> Option<Action> { action_for(mouse(terminal.MOUSE_PRESS, x, y), a, mut t.rt) }
+
+priv fn canvas_at(t: tui.TestApp<Action>, tag: u32) -> ui.tokens.Area { canvas_of(t.rt, tag) ?? ui.tokens.Area { x: 0, y: 0, w: 0, h: 0 } }
+
+const GLOW_SIZES: [(u16, u16); 9] = [(60, 20), (60, 40), (80, 24), (80, 30), (80, 40), (100, 34), (120, 30), (120, 40), (200, 50)]
+
+/// Everything on a screen, also what has to be scrolled to.
+priv fn all_of(a: App, cols: u16, rows: u16) -> str {
+    let b = a.clone()
+    b.scroll = 0
+    let out = ""
+    while true {
+        let t = screen_of(b, cols, rows)
+        out.push(t.text())
+        let .Some(body) = body_of(t.rt) else { break }
+        if b.scroll.to_u64() + body.0.h.to_u64() >= body.1 { break }
+        b.scroll += 3
+    }
+    out
+}
+
+test "previews have their full size in every window" {
+    for size in GLOW_SIZES {
+        for screen in [Screen.Lights, .Keyboard, .Scenes] {
+            let a = if screen == .Scenes { at_scenes() } else { ready() }
+            a.screen = screen
+            a.resize(size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            let shown: u64 = 0
+            for slot in t.rt.view.decl.canvases {
+                let tag = bare(slot.tag)
+                if tag < TAG_TILE { continue }
+                assert t.rt.laid.rect[slot.node.to_u64()].w >= 10
+                shown += 1
+            }
+            assert shown > 0
+        }
+    }
+}
+
+test "every effect is on Lights, at every size" {
+    provide { std.sys.Host } {
+        for size in GLOW_SIZES {
+            for target in [Target.Keyboard, Target.Lightbar] {
+                let a = ready()
+                a.resize(size.0, size.1)
+                let _ = a.act(.PickTarget { target: target.clone() }, 0)
+                let t = screen_of(a, size.0, size.1)
+                let all = all_of(a, size.0, size.1)
+                for n in a.effects() {
+                    let name = titled(mode_label(n))
+                    if !all.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n$all") }
+                    assert all.contains(name)
+                }
+                // Colour and brightness come first.
+                assert t.contains("Brightness") && canvas_at(t, TAG_PICTURE).h >= 5
+            }
+        }
+    }
+}
+
+test "the picture has every light, and clicking one picks it" {
+    for size in GLOW_SIZES {
+        let a = ready()
+        a.resize(size.0, size.1)
+        let _ = a.act(.PickTarget { target: .Lightbar }, 0)
+        let t = screen_of(a, size.0, size.1)
+        let at = canvas_at(t, TAG_PICTURE)
+        let hits: Vec<u64> = [0, 0, 0]
+        let keyboard: u64 = 0
+        for y in at.y..at.y + at.h {
+            for x in at.x..at.x + at.w {
+                match press_at(a, mut t, x, y) {
+                    .Some(.PickTarget { target: .Zone { index } }) => hits[index] += 1,
+                    .Some(.PickTarget { target: .Keyboard }) => keyboard += 1,
+                    _ => (),
+                }
+            }
+        }
+        for n in hits { assert n >= 8 }
+        assert keyboard >= 60
+    }
+}
+
+test "the picture leaves out what the machine doesn't have" {
+    let s = machine()
+    s.lightbar = .None
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    let t = screen_of(a, 80, 40)
+    let at = canvas_at(t, TAG_PICTURE)
+    for y in at.y..at.y + at.h { for x in at.x..at.x + at.w { assert !(press_at(a, mut t, x, y) is .Some(.PickTarget { target: .Zone { .. } })) } }
+    s = machine()
+    s.keyboard = .None
+    let b = App.new(s, Prefs.defaults(), small_keymap())
+    b.resize(80, 40)
+    let u = screen_of(b, 80, 40)
+    for y in at.y..at.y + at.h { for x in at.x..at.x + at.w { assert press_at(b, mut u, x, y) != .Some(Action.PickTarget { target: .Keyboard }) } }
+}
+
+test "the corners of the colour field" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let f = canvas_at(t, TAG_HUE)
+    assert f.w >= 30 && f.h >= 5
+    let (right, low) = (f.x + f.w - 1, f.y + f.h - 1)
+    assert press_at(a, mut t, f.x, f.y) == .Some(Action.PickColour { hue: 0.0, strength: 0.0 })
+    assert press_at(a, mut t, right, low) == .Some(Action.PickColour { hue: 1.0, strength: 1.0 })
+    let out = a.act(.PickColour { hue: 0.0, strength: 1.0 }, 0)
+    assert count(out, "kb") == 1 && a.colour() == rgb("#ff0000") && a.drag == .Some(.Hue)
+    let _ = a.act(.PickColour { hue: 0.0, strength: 0.0 }, 0)
+    assert a.colour() == rgb("#ffffff")
+    // Dragged out of the field it stays at the edge.
+    assert action_for(mouse(terminal.MOUSE_DRAG, 79, 39), a, mut t.rt) == .Some(Action.PickColour { hue: 1.0, strength: 1.0 })
+    let _ = a.act(.PickColour { hue: 0.5, strength: 1.0 }, 0)
+    assert a.colour() == rgb("#00ffff")
+    let _ = a.act(.Release, 0)
+    assert a.drag.is_none()
+    // Saved as soon as the driver has the last colour.
+    assert runs(a.receive(written(.Keyboard, 3)).1) == ["rgb static #00ffff --brightness 200 --timeout 0"]
+}
+
+test "a colour for no key asks for one" {
+    let a = at_keyboard(80, 40)
+    let _ = a.act(.ToggleKey { cell: 3 }, 0)
+    let _ = a.act(.ToggleKey { cell: 3 }, 0)
+    assert a.act(.PickColour { hue: 0.5, strength: 1.0 }, 0).is_empty() && a.message.is_some()
+}
+
+test "Shift and the arrows change the strength" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    start_focus(a, mut t.rt)
+    let shifted = terminal.Event.Key { code: terminal.KEY_LEFT, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS }
+    assert action_for(shifted, a, mut t.rt) == .Some(Action.Adjust { slider: .Saturation, by: -1 })
+    assert action_for(key(terminal.KEY_LEFT), a, mut t.rt) == .Some(Action.Adjust { slider: .Hue, by: -1 })
+}
+
+test "an effect can be clicked on its picture and its name" {
+    for size in GLOW_SIZES {
+        let a = ready()
+        a.resize(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        // It can take some scrolling to get to it.
+        while !t.contains("Meteor") && a.scroll < 60 {
+            a.scroll += 1
+            t = screen_of(a, size.0, size.1)
+        }
+        let wanted: Option<Action> = .Some(Action.Effect { name: "meteor" })
+        let .Some(name) = find(t, "Meteor") else { fail std.NotFound {} }
+        assert press_at(a, mut t, name.0, name.1) == wanted
+        let i: u32 = 0
+        for n in a.effects() { if n == "meteor" { break } else { i += 1 } }
+        // The picture is right above the name.
+        assert canvas_at(t, TAG_TILE + i).w >= 10 && press_at(a, mut t, name.0, name.1 - 1) == wanted
+    }
+}
+
+test "a colour is the one under the mouse, also after scrolling" {
+    let a = ready()
+    a.resize(60, 20)
+    let place = canvas_at(screen_of(a, 60, 20), TAG_HUE)
+    for by in 0u16..5 {
+        a.scroll = by.to_u32()
+        let t = screen_of(a, 60, 20)
+        for row in 0..place.h {
+            let wanted = row.to_f32() / (place.h - 1).to_f32()
+            for kind in [terminal.MOUSE_PRESS, terminal.MOUSE_DRAG] {
+                a.drag = if kind == terminal.MOUSE_DRAG { .Some(Slider.Hue) } else { .None }
+                let .Some(.PickColour { strength, .. }) = action_for(mouse(kind, place.x + 9, place.y + row - by), a, mut t.rt) else { fail std.NotFound {} }
+                assert strength == wanted
+            }
+        }
+    }
+}
+
+test "ready-made colours" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    let seen: u64 = 0
+    for i in 0..PRESETS.len() {
+        let wanted = Action.Hex { text: PRESETS[i].hex() }
+        for y in 0..40 {
+            let hit = false
+            for x in 0..80 { if press_at(a, mut t, x.to_u16(), y.to_u16()) == .Some(wanted.clone()) { hit = true } }
+            if hit {
+                seen += 1
+                break
+            }
+        }
+    }
+    assert seen == PRESETS.len()
+}
+
+test "the lights move while they are being used, then rest" {
+    let a = ready()
+    a.touch(1000 * MS)
+    assert a.spin(1000 * MS) && a.deadline() == .Some(1100 * MS)
+    assert !a.spin(1050 * MS) && a.spin(1100 * MS)
+    assert a.clock > 0.05 && a.clock < 0.2
+    // Nobody touched it for half a minute.
+    assert !a.spin(31_500 * MS) && a.deadline().is_none()
+    a.touch(40_000 * MS)
+    assert a.spin(40_000 * MS)
+    // On battery everything stands still.
+    a.hw.on_ac = .Some(false)
+    assert !a.spin(40_200 * MS) && a.deadline().is_none()
+}
+
+test "patterns" {
+    let c = rgb("#c800ff")
+    assert pattern("static", 0.3, 1.0, c) == c && pattern("static", 0.9, 5.0, c) == c
+    for name in ["breathing", "rainbow", "snake", "ripple", "neon", "rain", "explosion", "pulse", "stars", "meteor", "aura", "wave", "scanner", "strobe"] {
+        let moves = false
+        for i in 0..20 { if pattern(name, 0.3, i.to_f32() * 0.1, c) != pattern(name, 0.3, 0.0, c) { moves = true } }
+        assert moves
+    }
+    // Any time is fine.
+    for t in [-5.0f32, 0.0, 3599.9] { let _ = pattern("rain", 1.0, t, c) }
+}
+
+test "painted keys are in the picture" {
+    let kb = board("perkey", "#000000") ?? Keyboard { mode: "", color: BLACK, brightness: 0, speed: .None, direction: .None, modes: [], frame: [] }
+    kb.brightness = 255
+    // Without a frame there is nothing to show, and nothing to fail on.
+    assert keyboard_light(kb, 0.5, 0.5, 0.0) == keyboard_light(kb, 0.1, 0.9, 0.0)
+    kb.frame = Vec.filled(CELLS, BLACK)
+    kb.frame[0] = rgb("#ff0000")
+    assert keyboard_light(kb, 0.0, 0.0, 0.0) == rgb("#ff0000")
+    assert keyboard_light(kb, 1.0, 1.0, 0.0) != rgb("#ff0000")
+}
+
+test "without colours everything is still written out" {
+    let a = ready()
+    a.mono = true
+    let t = mono_of(a, 80, 40)
+    assert t.contains("[Balanced]") && t.contains("[Keyboard]") && t.contains("[Static]") && t.contains("[Lights]")
+    assert t.contains("●") && t.contains("78%")
+}
+
+test "the terminal theme never paints the window's background" {
+    let a = ready()
+    a.prefs.theme = .Terminal
+    let t = screen_of(a, 80, 40)
+    let ground = BACKGROUND
+    assert !t.ansi_str().contains("48;2;${ground.r};${ground.g};${ground.b}")
+}
+
+test "messages have their place at every size" {
+    for size in GLOW_SIZES {
+        let a = ready()
+        a.resize(size.0, size.1)
+        a.message = .Some("something went wrong")
+        assert screen_of(a, size.0, size.1).contains("something went wrong")
+    }
+}
+
+test "effects with a speed and a direction still fit" {
+    provide { std.sys.Host } {
+        for size in GLOW_SIZES {
+            let a = ready()
+            a.resize(size.0, size.1)
+            let before = canvas_at(screen_of(a, size.0, size.1), TAG_PICTURE)
+            let _ = a.act(.Effect { name: "rainbow" }, 0)
+            assert a.has_speed() && a.has_direction()
+            let t = screen_of(a, size.0, size.1)
+            // Choosing an effect must not move the picture.
+            assert canvas_at(t, TAG_PICTURE) == before
+            let all = all_of(a, size.0, size.1)
+            for n in a.effects() {
+                let name = titled(mode_label(n))
+                if !all.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n$all") }
+                assert all.contains(name)
+            }
+        }
+    }
+}
+
+test "the light fades out before the picture ends" {
+    let m = machine()
+    if m.lightbar is .Some(bar) {
+        let bright = bar.clone()
+        bright.brightness = 255
+        m.lightbar = .Some(move bright)
+    }
+    let a = App.new(m, Prefs.defaults(), small_keymap())
+    for size in [(80u64, 5u64), (80, 7), (120, 14)] {
+        let s = shape_of(size.0, size.1)
+        for x in 0..size.0 {
+            let c = laptop_pixel(a, s, x, 0) ?? BACKGROUND
+            assert c.r.to_u32() < 24 && c.g.to_u32() < 25 && c.b.to_u32() < 30
+        }
+    }
+}
+
+test "the hint has an empty row above it in a normal window" {
+    let a = ready()
+    a.resize(80, 40)
+    let t = screen_of(a, 80, 40)
+    let .Some(at) = find(t, "? help") else { fail std.NotFound {} }
+    assert t.row((at.1 - 1).to_u64()).trim().is_empty()
+}
+
+test "modes the machine doesn't have aren't explained" {
+    let s = machine()
+    s.profiles = ["quiet", "balanced"]
+    let a = App.new(s, Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    let _ = a.act(.Go { screen: .Power }, 0)
+    let t = screen_of(a, 80, 40)
+    assert t.contains("For everyday use") && !t.contains("Longest battery life") && !t.contains("Turbo")
+}
+
+test "the terminal theme has no colours of its own" {
+    let a = ready()
+    a.prefs.theme = .Terminal
+    // System has pictures of the other themes.
+    let _ = a.act(.Go { screen: .Power }, 0)
+    let t = screen_of(a, 80, 40)
+    // One with the logo, one with the name in the first row.
+    for rows in [40u16, 24] {
+        a.resize(80, rows)
+        t = screen_of(a, 80, rows)
+        let sent = t.ansi_str()
+        assert !sent.contains("48;2;") && !sent.contains("38;2;")
+    }
+    // And changing it while running brings the dark background back.
+    a.prefs.theme = .Keyboard
+    show(mut t, a)
+    assert t.ansi_str().contains("48;2;${BACKGROUND.r};${BACKGROUND.g};${BACKGROUND.b}")
+}
+
+test "without all colours there is no halo" {
+    let a = ready()
+    let s = shape_of(80, 11)
+    let beside = s.bar * 2 - 1
+    assert laptop_pixel(a, s, 40, beside).is_some()
+    a.coarse = true
+    assert laptop_pixel(a, s, 40, beside).is_none() && laptop_pixel(a, s, 40, s.bar * 2).is_some()
+}
+
+test "locked modes look different in every theme" {
+    for (theme, _) in THEMES {
+        let p = palette(theme)
+        assert idle_ink(p, true).raw() != idle_ink(p, false).raw()
+    }
+}
+
+test "each part of the lightbar is picked at once, all of it further up" {
+    for size in GLOW_SIZES {
+        for before in [Target.Keyboard, Target.Lightbar, Target.Zone { index: 0 }, Target.Zone { index: 1 }] {
+            let a = ready()
+            a.resize(size.0, size.1)
+            let _ = a.act(.PickTarget { target: before.clone() }, 0)
+            let t = screen_of(a, size.0, size.1)
+            let at = canvas_at(t, TAG_PICTURE)
+            let s = shape_of(at.w.to_u64(), at.h.to_u64())
+            // On the bar and right above it, whatever is picked now.
+            for up in [0u64, 1] {
+                let y = at.y + (s.bar - up).to_u16()
+                for i in [0u64, 1, 2] {
+                    let x = at.x + (s.middle + s.half * 0.66 * (i.to_f32() - 1.0)).to_u16()
+                    assert press_at(a, mut t, x, y) == .Some(Action.PickTarget { target: .Zone { index: i } })
+                }
+            }
+            assert press_at(a, mut t, at.x + s.middle.to_u16(), at.y) == .Some(Action.PickTarget { target: .Lightbar })
+            // Its name says where that is.
+            let .Some(name) = find(t, "Lightbar") else { fail std.NotFound {} }
+            assert name.1 < at.y + (s.bar - 1).to_u16()
+            assert press_at(a, mut t, name.0 + 3, name.1) == .Some(Action.PickTarget { target: .Lightbar })
+        }
+    }
+}
+
+test "the laptop stands out from every theme's background" {
+    for (theme, _) in THEMES {
+        let a = ready()
+        a.prefs.theme = theme
+        let s = shape_of(100, 14)
+        // The body beside the keys, its front edge and the touchpad.
+        let body = laptop_pixel(a, s, (s.middle - s.half).to_u64(), 20) ?? ground_rgb(theme)
+        let front = laptop_pixel(a, s, (s.middle - s.half).to_u64(), 26) ?? ground_rgb(theme)
+        let pad = laptop_pixel(a, s, s.middle.to_u64(), 25) ?? ground_rgb(theme)
+        for c in [body, front, pad] { assert contrast(c, ground_rgb(theme)) >= 1.1 }
+        assert contrast(pad, front) >= 1.1
+    }
+}

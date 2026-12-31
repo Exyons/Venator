@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The health of the disks, as udisks2 reports it. That needs no password, and
+// udisks2 asks the disks itself, so nothing here wakes one that sleeps.
+namespace venator_tui
+
+/// A mounted file system.
+@derive(Eq)
+pub struct Space {
+    pub place: str
+    pub used: u64
+    pub size: u64
+}
+
+/// How much a disk needs attention.
+@derive(Copy, Eq)
+pub enum Verdict { Good, Watch, Bad, Unknown }
+
+/// `.None` where the disk doesn't say. Temperatures are in degrees Celsius.
+@derive(Eq)
+pub struct Disk {
+    pub name: str
+    pub kind: str
+    pub size: u64
+    /// Percent of its rated writing life that is used, which can pass 100.
+    pub wear: Option<u8> = .None
+    /// The disk itself expects to fail.
+    pub failing: bool = false
+    /// It has reported on its health at all.
+    pub known: bool = false
+    pub celsius: Option<i32> = .None
+    /// Where it gets too hot.
+    pub hot: Option<i32> = .None
+    pub hours: Option<u64> = .None
+    pub written: Option<u64> = .None
+    pub read: Option<u64> = .None
+    pub spare: Option<u8> = .None
+    pub spare_least: Option<u8> = .None
+    /// Damaged data on an SSD, bad sectors on a hard disk.
+    pub errors: Option<u64> = .None
+    pub starts: Option<u64> = .None
+    /// How often it lost power without a shutdown.
+    pub unsafe_offs: Option<u64> = .None
+    pub spaces: Vec<Space> = []
+}
+
+/// A disk with what is needed to ask for more. `path` can have the serial
+/// number in it, so it is never shown.
+pub struct Found {
+    pub disk: Disk
+    pub path: str
+    pub nvme: bool
+    /// Where its file systems are mounted.
+    pub places: Vec<str>
+}
+
+pub fn Disk.health(d: Disk) -> Option<u8> { if d.wear is .Some(n) { .Some(if n >= 100 { 0 } else { 100 - n }) } else { .None } }
+
+/// What to think of a disk, and why.
+pub fn Disk.verdict(d: Disk) -> (Verdict, str) {
+    if d.failing { return (.Bad, "This disk reports that it is failing. Back up your files now.") }
+    if d.spare is .Some(n) && d.spare_least is .Some(least) { if n <= least { return (.Bad, "Its spare blocks are used up. Back up your files now.") } }
+    if d.health() is .Some(n) { if n <= 10 { return (.Watch, "Nearly worn out. Keep a backup and plan to replace it.") } }
+    if d.errors is .Some(n) { if n > 0 { return (.Watch, if n == 1 { "1 damaged spot so far. Keep a backup." } else { "$n damaged spots so far. Keep a backup." }) } }
+    if !d.known { return (.Unknown, "This disk doesn't report its health.") }
+    if d.health() is .Some(n) { return (.Good, "Healthy. $n% of its rated writing life is left.") }
+    (.Good, "Healthy. It reports no problems.")
+}
+
+/// How many units, to the nearest. Adding half a unit first could overflow.
+priv fn rounded(bytes: u64, unit: u64) -> u64 { bytes / unit + (if bytes % unit >= unit / 2 { 1 } else { 0 }) }
+
+/// A number of bytes in the units that are printed on disks.
+pub fn human(bytes: u64) -> str {
+    let units: [(u64, str); 3] = [(1_000_000_000_000, "TB"), (1_000_000_000, "GB"), (1_000_000, "MB")]
+    for u in units {
+        // Rounded, 999.96 million are a thousand million.
+        let tenths = rounded(bytes, u.0 / 10)
+        if tenths < 10 && u.0 != 1_000_000 { continue }
+        if tenths < 1000 && u.0 != 1_000_000 { return "${tenths / 10}.${tenths % 10} ${u.1}" }
+        return "${rounded(bytes, u.0)} ${u.1}"
+    }
+    ""
+}
+
+/// The value of a property, which comes as `{"type": …, "data": …}`.
+priv fn prop(props: std.json.Cursor, name: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(box) = props.get_field(name)? else { return .None }
+    box.get_field("data")?
+}
+
+priv fn prop_u64(props: std.json.Cursor, name: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(c) = prop(props, name)? else { return .None }
+    // Negative numbers mean that it isn't known.
+    let n: Option<u64> = try c.as_u64()
+    n
+}
+
+priv fn prop_u8(props: std.json.Cursor, name: str) -> Option<u8> fails { std.json.Bad } {
+    let .Some(n) = prop_u64(props, name)? else { return .None }
+    .Some(std.num.min(255, n).to_u8())
+}
+
+priv fn prop_bool(props: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    let .Some(c) = prop(props, name)? else { return false }
+    c.as_bool()?
+}
+
+priv fn prop_str(props: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
+    let .Some(c) = prop(props, name)? else { return "" }
+    c.as_str()?
+}
+
+/// A temperature in kelvin, which some disks leave at 0.
+priv fn prop_kelvin(props: std.json.Cursor, name: str) -> Option<i32> fails { std.json.Bad } {
+    let .Some(c) = prop(props, name)? else { return .None }
+    let k = c.as_f64()?
+    if k < 200.0 || k > 500.0 { return .None }
+    .Some(std.f64.round(k - 273.15).to_i32())
+}
+
+/// Only what is built in: no sticks, card readers or DVD drives.
+priv fn parse_drive(path: str, parts: std.json.Cursor) -> Option<Found> fails { std.json.Bad } {
+    let .Some(drive) = parts.get_field("org.freedesktop.UDisks2.Drive")? else { return .None }
+    let size = prop_u64(drive, "Size")? ?? 0
+    if size == 0 || prop_bool(drive, "Removable")? || prop_bool(drive, "Optical")? { return .None }
+    let nvme = parts.get_field("org.freedesktop.UDisks2.NVMe.Controller")?
+    let words = std.text.split_whitespace(prop_str(drive, "Model")?)
+    let d = Disk {
+        name: if words.is_empty() { "Disk" } else { std.text.join(words, " ") }
+        kind: if nvme.is_some() { "NVMe SSD" } else if prop_u64(drive, "RotationRate")? == .Some(0) { "SSD" } else { "Hard disk" }
+        size
+    }
+    if nvme is .Some(smart) {
+        d.known = (prop_u64(smart, "SmartUpdated")? ?? 0) > 0
+        d.hours = prop_u64(smart, "SmartPowerOnHours")?
+        d.celsius = prop_kelvin(smart, "SmartTemperature")?
+        if prop(smart, "SmartCriticalWarning")? is .Some(found) {
+            let list = found
+            // Too hot is no reason to replace it.
+            while list.next_elem()? is .Some(item) { if item.as_str()? != "temperature" { d.failing = true } }
+        }
+    } else if parts.get_field("org.freedesktop.UDisks2.Drive.Ata")? is .Some(smart) {
+        d.known = (prop_u64(smart, "SmartUpdated")? ?? 0) > 0
+        if d.known {
+            d.failing = prop_bool(smart, "SmartFailing")?
+            if prop_u64(smart, "SmartPowerOnSeconds")? is .Some(s) { if s > 0 { d.hours = .Some(s / 3600) } }
+            d.celsius = prop_kelvin(smart, "SmartTemperature")?
+            d.errors = prop_u64(smart, "SmartNumBadSectors")?
+        }
+    }
+    .Some(Found { disk: move d, path: path.clone(), nvme: nvme.is_some(), places: [] })
+}
+
+priv struct Block {
+    path: str
+    drive: str
+    /// The encrypted device it is on.
+    below: str
+    place: str
+}
+
+priv fn parse_block(path: str, parts: std.json.Cursor) -> Option<Block> fails { std.json.Bad } {
+    let .Some(block) = parts.get_field("org.freedesktop.UDisks2.Block")? else { return .None }
+    let place = ""
+    if parts.get_field("org.freedesktop.UDisks2.Filesystem")? is .Some(fs) {
+        if prop(fs, "MountPoints")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(item) {
+                let bytes: Vec<u8> = []
+                let letters = item
+                while letters.next_elem()? is .Some(b) {
+                    let n = b.as_u64()?
+                    if n > 0 && n < 256 { bytes.push(n.to_u8()) }
+                }
+                // One of them is enough, and `/` is the one people know.
+                let text = std.text.from_utf8_lossy(bytes)
+                if place.is_empty() || text.len() < place.len() { place = move text }
+            }
+        }
+    }
+    .Some(Block { path: path.clone(), drive: prop_str(block, "Drive")?, below: prop_str(block, "CryptoBackingDevice")?, place: move place })
+}
+
+/// The answer to `GetManagedObjects`.
+pub fn parse_disks(text: str) -> Vec<Found> fails { std.json.Bad } {
+    let out: Vec<Found> = []
+    let blocks: Vec<Block> = []
+    let answer = std.json.Cursor.new(text).field("data")?
+    let .Some(objects) = answer.next_elem()? else { return out }
+    let left = objects
+    while left.next_field()? is .Some(item) {
+        let path = item.key_str()?
+        if parse_drive(path, item.value)? is .Some(found) { out.push(found.clone()) }
+        if parse_block(path, item.value)? is .Some(b) { blocks.push(b.clone()) }
+    }
+    for b in blocks {
+        if b.place.is_empty() { continue }
+        let at = b.clone()
+        // Encryption can be on top of a partition.
+        for _ in 0..4 {
+            if at.drive != "/" { break }
+            for other in blocks { if other.path == at.below { at = other.clone() } }
+        }
+        for i in 0..out.len() { if out[i].path == at.drive && !out[i].places.contains(b.place) { out[i].places.push(b.place.clone()) } }
+    }
+    out
+}
+
+/// The answer to `SmartGetAttributes` of an NVMe disk.
+pub fn add_attributes(mut d: Disk, text: str) fails { std.json.Bad } {
+    let answer = std.json.Cursor.new(text).field("data")?
+    let .Some(all) = answer.next_elem()? else { return }
+    d.wear = prop_u8(all, "percent_used")?
+    d.spare = prop_u8(all, "avail_spare")?
+    d.spare_least = prop_u8(all, "spare_thresh")?
+    d.written = prop_u64(all, "total_data_written")?
+    d.read = prop_u64(all, "total_data_read")?
+    d.errors = prop_u64(all, "media_errors")?
+    d.starts = prop_u64(all, "power_cycles")?
+    d.unsafe_offs = prop_u64(all, "unsafe_shutdowns")?
+    d.hot = prop_kelvin(all, "wctemp")?
+}
+
+/// What `df` prints: size, used and place.
+pub fn parse_spaces(text: str) -> Vec<Space> {
+    let out: Vec<Space> = []
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 3 { continue }
+        let size: Option<u64> = try std.text.parse_u64(words[0])
+        let used: Option<u64> = try std.text.parse_u64(words[1])
+        // A name can have spaces in it.
+        let place: Option<u64> = try line.find(" /")
+        let .Some(at) = place else { continue }
+        if size is .Some(n) { if used is .Some(m) { if n > 0 { out.push(Space { place: line[at + 1..].clone(), used: m, size: n }) } } }
+    }
+    out
+}
+
+/// Keeps the file systems that are on this disk, `/` first.
+pub fn add_spaces(mut d: Disk, places: Vec<str>, all: Vec<Space>) {
+    for first in [true, false] { for s in all { if places.contains(s.place) && (s.place == "/") == first { d.spaces.push(s.clone()) } } }
+}
+
+/// The disk with `/` before the others.
+pub fn system_first(list: Vec<Disk>) -> Vec<Disk> {
+    let out: Vec<Disk> = []
+    for first in [true, false] { for d in list {
+        let root = false
+        for s in d.spaces { if s.place == "/" { root = true } }
+        if root == first { out.push(d.clone()) }
+    } }
+    out
+}
+
+const DISK_LIMIT_NS: u64 = 3_000_000_000
+
+/// What a program prints, `.None` if it isn't there or fails.
+priv fn output_of(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd.timeout_ns = DISK_LIMIT_NS
+    let done: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let .Some(out) = done else { return .None }
+    if out.timed_out { return .None }
+    match out.status {
+        .Code(c) => if c == 0 { .Some(out.stdout.clone()) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn udisks(path: str, method: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let args: Vec<str> = ["--system", "--json=short", "--allow-interactive-authorization=false", "call", "org.freedesktop.UDisks2", path.clone()]
+    for m in method { args.push(m.clone()) }
+    output_of("busctl", args)
+}
+
+/// The disks of this machine, `.None` if udisks2 doesn't answer.
+pub fn read_disks() -> Option<Vec<Disk>> needs { std.sys.Process } {
+    let .Some(objects) = udisks("/org/freedesktop/UDisks2", ["org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]) else { return .None }
+    let found: Option<Vec<Found>> = try parse_disks(objects)
+    let .Some(all) = found else { return .None }
+    let spaces = parse_spaces(output_of("df", ["-l", "-B1", "--output=size,used,target"]) ?? "")
+    let out: Vec<Disk> = []
+    for f in all {
+        let d = f.disk.clone()
+        if f.nvme {
+            if udisks(f.path, ["org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes", "a{sv}", "0"]) is .Some(text) {
+                // Without them the rest is still worth showing.
+                match try add_attributes(mut d, text) {
+                    .Ok(_) => (),
+                    .Err(_) => (),
+                }
+            }
+        }
+        add_spaces(mut d, f.places, spaces)
+        out.push(move d)
+    }
+    .Some(system_first(out))
+}

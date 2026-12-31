@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A fake /sys tree in a temporary folder, shared by the tests.
+namespace venator_tui
+
+priv fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(root, rel)
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+    std.sys.write_text(path, text)?
+}
+
+priv fn paths_in(root: str) -> Paths {
+    Paths {
+        sys: std.path.join(root, "sys")
+        proc: std.path.join(root, "proc")
+        config: std.path.join(root, "config")
+        cache: std.path.join(root, "cache")
+        share: [std.path.join(root, "share")]
+        cli: std.path.join(root, "venator")
+        units: std.path.join(root, "units")
+    }
+}
+
+/// The values every test expects, laid out like the real driver's files.
+priv fn fake_sys(root: str) -> Paths needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kb = "sys/class/venator/keyboard0"
+    put(root, "$kb/mode", "static\n")?
+    put(root, "$kb/color", "#c800ff\n")?
+    put(root, "$kb/brightness", "200\n")?
+    put(root, "$kb/speed", "5\n")?
+    put(root, "$kb/direction", "right\n")?
+    put(root, "$kb/apply", "")?
+    let frame: Vec<u8> = Vec.filled(384, 0)
+    frame[0] = 200
+    frame[2] = 255
+    std.sys.Fs.write(std.path.join(root, "$kb/frame"), frame)?
+    put(root, "$kb/info/available_modes", "off static breathing rainbow snake ripple neon rain explosion pulse stars meteor aura perkey\n")?
+    let bar = "sys/class/venator/lightbar0"
+    put(root, "$bar/mode", "zones\n")?
+    put(root, "$bar/color", "ff0000\n")?
+    put(root, "$bar/brightness", "100\n")?
+    put(root, "$bar/speed", "5\n")?
+    put(root, "$bar/zone_count", "3\n")?
+    put(root, "$bar/zone_colors", "ff0000 00ff00 0000ff\n")?
+    put(root, "$bar/modes", "0x00 off\n0x01 breathing\n0x02 neon\n0x03 rainbow\n0x04 wave\n0x05 ripple\n0x06 scanner\n0x07 strobe\n0xff static\n0xfe zones\n")?
+    put(root, "$bar/set", "")?
+    put(root, "sys/class/venator/battery0/health_mode", "1\n")?
+    put(root, "sys/class/venator/battery0/calibration_mode", "0\n")?
+    put(root, "sys/class/venator/usb0/off_charging", "20\n")?
+    put(root, "sys/class/venator/gaming0/lcd_overdrive", "0\n")?
+    put(root, "sys/firmware/acpi/platform_profile", "balanced\n")?
+    put(root, "sys/firmware/acpi/platform_profile_choices", "low-power quiet balanced balanced-performance performance\n")?
+    put(root, "sys/class/power_supply/ACAD/type", "Mains\n")?
+    put(root, "sys/class/power_supply/ACAD/online", "1\n")?
+    put(root, "sys/class/power_supply/BAT1/type", "Battery\n")?
+    put(root, "sys/class/power_supply/BAT1/capacity", "80\n")?
+    put(root, "sys/class/power_supply/BAT1/status", "Not charging\n")?
+    put(root, "sys/class/hwmon/hwmon3/name", "nvme\n")?
+    put(root, "sys/class/hwmon/hwmon3/temp1_input", "41850\n")?
+    put(root, "sys/class/hwmon/hwmon4/name", "acer\n")?
+    put(root, "sys/class/hwmon/hwmon4/fan1_input", "1782\n")?
+    put(root, "sys/class/hwmon/hwmon4/fan2_input", "1763\n")?
+    put(root, "sys/class/hwmon/hwmon4/temp1_input", "48000\n")?
+    put(root, "sys/class/hwmon/hwmon4/temp2_input", "44000\n")?
+    put(root, "sys/class/hwmon/hwmon4/temp3_input", "0\n")?
+    put(root, "sys/class/hwmon/hwmon6/name", "coretemp\n")?
+    put(root, "sys/class/hwmon/hwmon6/temp1_input", "51000\n")?
+    paths_in(root)
+}
+
+priv fn temp_of(s: State, name: str) -> Option<i32> {
+    for t in s.temps {
+        if t.0 == name { return .Some(t.1) }
+    }
+    .None
+}

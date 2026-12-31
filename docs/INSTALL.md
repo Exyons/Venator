@@ -138,8 +138,19 @@ That installs:
 | `$PREFIX/share/venator/animations/*`         | `cli/animations/`                    |
 | `$PREFIX/share/venator/designs/*`            | `cli/designs/`                       |
 | `$PREFIX/share/venator/keymaps/*`            | `cli/keymaps/`                       |
+| `$PREFIX/lib/venator/venator-tui`            | built from `tui/`, or downloaded |
 | `/etc/udev/rules.d/70-venator.rules`         | `udev/70-venator.rules`       |
 | `/etc/systemd/user/venator-restore.service`  | `systemd/...`                        |
+
+The terminal UI (`venator tui`) comes from `packaging/install-tui.sh`:
+
+- With Blood 0.0.28 in `~/.blood`, it is built from source as your user, never
+  as root.
+- Otherwise it is downloaded from this version's GitHub release and installed
+  only if its SHA-256 checksum is the one in `packaging/venator-tui.sha256`. It
+  needs glibc 2.34 or newer.
+- If neither works, everything else still installs, and every setting works as a
+  command. Only `venator tui` is missing.
 
 ## 3. Drop the sudo
 
@@ -203,8 +214,7 @@ sudo make uninstall            # everything: kernel module (hook or manual),
                                # userspace, units, modules-load.d. Also removes the
                                # kernel-install hook + /usr/src/venator.
 
-# kernel-module side only (module, hook, /usr/src/venator, modules-load.d,
-# udev rule, venator group) without touching the userspace CLI:
+# the same, and the venator group too:
 sudo ./install.sh --uninstall
 ```
 

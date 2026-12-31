@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What the scenes look like, and the full-width Power, Battery and System
+// screens.
+namespace venator_tui
+
+priv fn look_at(kind: SceneKind, file: str, text: str) -> Look { look_in(kind, file, text, small_keymap()) }
+
+/// The leftmost and rightmost column with something in it, in some rows.
+priv fn extent(t: tui.TestApp<Action>, from: u16, to: u16) -> (u64, u64) {
+    let (left, right) = (999u64, 0u64)
+    for y in from..to {
+        let row = t.row(y.to_u64())
+        let x: u64 = 0
+        for c in std.text.chars(row) {
+            let code: u32 = c
+            if code != 32 && code != 0x2800 {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x)
+            }
+            x += 1
+        }
+    }
+    (left, right)
+}
+
+test "a theme's look has both lights" {
+    let l = look_at(.Theme, "x.json", "{\"keyboard\": {\"mode\": \"breathing\", \"color\": \"#c800ff\"}, \"lightbar\": {\"mode\": \"neon\", \"color\": \"#00ff00\"}}")
+    assert l.mode == "breathing" && l.colours == [rgb("#c800ff")]
+    assert l.bar == .Some(("neon", rgb("#00ff00")))
+    // Zones have their own colours; without a lightbar there is none.
+    assert look_at(.Theme, "x.json", "{\"keyboard\": {\"mode\": \"static\", \"color\": \"#112233\"}}").bar.is_none()
+}
+
+test "a design's look has its keys" {
+    let l = look_at(.Design, "x.json", "{\"base_color\": \"#000010\", \"keys\": {\"w\": \"#ff0000\", \"Nothing\": \"#00ff00\"}}")
+    assert l.mode == "perkey" && l.colours.len() == CELLS
+    assert l.colours[21] == rgb("#ff0000") && l.colours[20] == rgb("#000010")
+}
+
+test "the colours in a Python file are found without running it" {
+    let l = look_at(.Animation, "x.py", "BASE = (20, 0, 0)\nPULSE  = (0,100, 255 )  # blue\nx = (1, 2)\ny = (300, 0, 0)\n")
+    assert l.colours == [rgb("#140000"), rgb("#0064ff")] && l.mode == "drift"
+    assert look_at(.Design, "x.py", "A = (1, 2, 3)").mode == "blend"
+    // Only the ones meant for it, if it says so.
+    assert look_at(.Animation, "x.py", "A = (1, 2, 3)\nPREVIEW = [(255, 0, 0), (0, 255, 0)]\nB = (4, 5, 6)").colours == [rgb("#ff0000"), rgb("#00ff00")]
+    assert look_at(.Animation, "x.py", "r, g, b = colorsys.hsv_to_rgb(h, 1, 1)").mode == "rainbow"
+}
+
+test "a profile's look" {
+    assert look_at(.Profile, "x.json", "{\"color\": \"#c800ff\", \"mode\": \"static\", \"brightness\": \"200\"}").colours == [rgb("#c800ff")]
+    let hex: str = "ff0000"
+    for _ in 1..CELLS { hex.push("000000") }
+    let l = look_at(.Profile, "x.json", "{\"color\": \"#c800ff\", \"mode\": \"perkey\", \"frame_hex\": \"$hex\"}")
+    assert l.mode == "perkey" && l.colours.len() == CELLS && l.colours[0] == rgb("#ff0000") && l.colours[1] == BLACK
+}
+
+test "damaged scene files have no look, and don't fail" {
+    for text in ["", "{", "[]", "null", "{\"keyboard\": 3}", "{\"keys\": [1]}", "{\"mode\": \"perkey\", \"frame_hex\": \"zz\"}", "(((", "PREVIEW = [", "(1,2"] {
+        for kind in KINDS {
+            for file in ["x.json", "x.py"] {
+                let l = look_at(kind, file, text)
+                assert l.colours.len() <= CELLS
+                for x in [0.0f32, 0.5, 1.0] { let _ = scene_light(l, x, 0.5, 1.0) }
+            }
+        }
+    }
+}
+
+test "every shipped scene has a look" {
+    provide { std.sys.Host } {
+        let p = paths_in("/nowhere")
+        p.share = ["../cli"]
+        let list = list_scenes(p)
+        assert list.len() >= 20
+        for s in list {
+            if s.look.mode.is_empty() { std.sys.Stdio.eprintln("no look: ${s.name}") }
+            assert !s.look.mode.is_empty()
+        }
+    }
+}
+
+test "scenes are shown with a picture and a readable name" {
+    assert scene_title(Scene { kind: .Animation, name: "rolling_rainbow" }) == "Rolling rainbow"
+    assert scene_title(Scene { kind: .Theme, name: "cyber-mauve" }) == "Cyber mauve"
+    // The user chose these.
+    assert scene_title(Scene { kind: .Profile, name: "my_look" }) == "my_look"
+    for size in [(60u16, 40u16), (80, 40), (120, 40), (190, 47)] {
+        let a = at_scenes()
+        a.resize(size.0, size.1)
+        // Straight to the scenes.
+        let _ = a.act(.ShowKind { kind: .Some(.Design) }, 0)
+        let t = screen_of(a, size.0, size.1)
+        let wanted: Option<Action> = .Some(Action.Apply { scene: Scene { kind: .Design, name: "coding" } })
+        let .Some(name) = find(t, "Coding") else { fail std.NotFound {} }
+        assert press_at(a, mut t, name.0, name.1) == wanted
+        let at = canvas_at(t, TAG_SCENE)
+        assert at.w >= 3 && press_at(a, mut t, at.x, at.y) == wanted
+    }
+}
+
+test "scenes move only on the charger" {
+    let a = at_scenes()
+    a.touch(0)
+    assert a.spin(0)
+    a.hw.on_ac = .Some(false)
+    assert !a.spin(1000 * MS)
+}
+
+test "the fans are in the middle" {
+    let s = machine()
+    s.temps = [("cpu", 48), ("gpu", 44)]
+    for size in [(60u16, 20u16), (80, 24), (80, 40), (93, 45), (110, 45), (120, 40), (190, 47)] {
+        let t = screen_of(at_power(s, size.0, size.1), size.0, size.1)
+        let one = canvas_at(t, TAG_FAN)
+        let (left, right) = extent(t, one.y, one.y + one.h)
+        let after = size.0.to_u64() - 1 - right
+        let apart = if left > after { left - after } else { after - left }
+        assert apart <= 3
+    }
+}
+
+test "no screen leaves its right side empty" {
+    provide { std.sys.Host } {
+        let s = machine()
+        s.temps = [("cpu", 48), ("gpu", 44), ("chassis", 41), ("cpu_pkg", 51), ("nvme", 42)]
+        s.battery.info = [("charge_full", "3640000"), ("charge_full_design", "5884000"), ("cycle_count", "308")]
+        for size in [(80u16, 24u16), (93, 45), (110, 45), (190, 47)] {
+            for screen in [Screen.Power, .Battery, .System, .Scenes] {
+                let a = at_screen(s, screen, size.0, size.1)
+                let many: Vec<Scene> = []
+                for kind in KINDS { for i in 0..8 { many.push(Scene { kind, name: "number $i" }) } }
+                let _ = a.receive(Event.Scenes { list: move many })
+                let t = screen_of(a, size.0, size.1)
+                // Rows of the body that reach the last third.
+                let edge = (margin(a) + content_width(a) * 2 / 3).to_u64()
+                let (used, far) = (0u64, 0u64)
+                for y in (if size.1 < 40 { 3u16 } else { 9 })..size.1 - 4 {
+                    let end = extent(t, y, y + 1).1
+                    if end == 0 { continue }
+                    used += 1
+                    if end >= edge { far += 1 }
+                }
+                if far * 3 < used { std.sys.Stdio.eprintln("${size.0}x${size.1}: $far of $used\n${t.text()}") }
+                assert far * 3 >= used
+            }
+        }
+    }
+}
+
+test "each automatic mode can be clicked anywhere on its row" {
+    let a = at_power(machine(), 190, 47)
+    let t = screen_of(a, 190, 47)
+    let .Some(at) = find(t, "Quiet fans, a little slower") else { fail std.NotFound {} }
+    assert press_at(a, mut t, at.0 + 5, at.1) == .Some(on_charger("quiet"))
+}
+
+test "the battery picture" {
+    // Full to the left of the charge, empty to the right.
+    assert battery_pixel(60, 14, 5, 7, 50, .None, false) != battery_pixel(60, 14, 50, 7, 50, .None, false)
+    let empty = battery_pixel(60, 14, 50, 12, 10, .None, false)
+    assert battery_pixel(60, 14, 50, 12, 100, .None, false) != empty && battery_pixel(60, 14, 3, 12, 0, .None, false) == empty
+    // The limit is marked where it is.
+    let marked = false
+    for x in 44..52 { if battery_pixel(60, 14, x, 1, 50, .Some(80), false) != battery_pixel(60, 14, x, 1, 50, .None, false) { marked = true } }
+    assert marked
+    // Any size and charge can be drawn.
+    for w in 1..30 { for n in [0u64, 1, 9, 100, 255] { let _ = battery_pixel(w, 6, w - 1, 5, n, .Some(80), true) } }
+}
+
+test "nothing runs together in the smallest window" {
+    provide { std.sys.Host } {
+        let a = at_scenes()
+        a.resize(60, 20)
+        assert screen_of(a, 60, 20).contains("? help  ")
+        let s = machine()
+        s.battery.info = [("charge_full", "3640000"), ("charge_full_design", "5884000"), ("cycle_count", "308")]
+        assert screen_of(at_screen(s, .Battery, 60, 20), 60, 20).contains("Calibration  measures")
+        // A track, not loose words, if they fit in all.
+        let t = screen_of(at_power(machine(), 60, 20), 60, 20)
+        let .Some(at) = find(t, "Turbo") else { fail std.NotFound {} }
+        assert at.0 > 48
+    }
+}
+
+test "a theme can be clicked on its picture" {
+    let a = at_system()
+    for size in [(60u16, 40u16), (80, 40), (190, 47)] {
+        a.resize(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        let at = canvas_at(t, TAG_THEME + 1)
+        assert at.w >= 8 && press_at(a, mut t, at.x + 1, at.y) == .Some(Action.Theme { kind: .Red })
+    }
+}
+
+test "a screen that goes on below says so" {
+    let a = at_scenes()
+    a.resize(80, 24)
+    let t = screen_of(a, 80, 24)
+    assert t.contains("↓ more")
+    let .Some(body) = body_of(t.rt) else { fail std.NotFound {} }
+    // To the end.
+    a.scroll = (body.1 - body.0.h.to_u64()).to_u32()
+    assert !screen_of(a, 80, 24).contains("↓ more")
+    assert !screen_of(at_screen(machine(), .Battery, 80, 40), 80, 40).contains("↓ more")
+}
+
+test "Power, Battery and System fit without scrolling" {
+    let s = machine()
+    s.temps = [("cpu", 48), ("gpu", 44), ("chassis", 41)]
+    s.battery.info = [("charge_full", "3640000"), ("charge_full_design", "5884000"), ("cycle_count", "308")]
+    s.boot_logo = true
+    for size in [(80u16, 24u16), (80, 30), (80, 34), (100, 34), (80, 40), (93, 45), (110, 36), (110, 45), (190, 47)] {
+        for screen in [Screen.Power, .Battery, .System] {
+            let a = at_screen(s, screen, size.0, size.1)
+            a.version = .Some("1.0 (kernel module 1.0)")
+            let t = screen_of(a, size.0, size.1)
+            let .Some(body) = body_of(t.rt) else { fail std.NotFound {} }
+            assert body.1 <= body.0.h.to_u64()
+        }
+    }
+}

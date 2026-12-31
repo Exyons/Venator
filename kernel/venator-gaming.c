@@ -53,7 +53,6 @@ struct venator_gaming {
 	struct wmi_device *wdev;
 	struct device     *class_dev;          /* /sys/class/venator/gaming0   */
 	struct device     *lightbar_dev;       /* /sys/class/venator/lightbar0 */
-	struct mutex       lock;
 
 	/* Cached lightbar state. Writes are staged here, then committed by
 	 * a write to `apply`. Mirrors the keyboard half's pattern in
@@ -107,9 +106,9 @@ static int wmbh_set_u64(struct venator_gaming *g, u8 method, u64 input)
 
 	pack_u64_le(in_buf, input);
 
-	mutex_lock(&g->lock);
+	mutex_lock(&venator_wmi_lock);
 	status = wmidev_evaluate_method(g->wdev, 0, method, &in, &out);
-	mutex_unlock(&g->lock);
+	mutex_unlock(&venator_wmi_lock);
 
 	if (ACPI_FAILURE(status)) {
 		dev_warn(&g->wdev->dev,
@@ -153,9 +152,9 @@ static int wmbh_get_u64(struct venator_gaming *g, u8 method, u8 index,
 	int ret = 0;
 	u64 raw;
 
-	mutex_lock(&g->lock);
+	mutex_lock(&venator_wmi_lock);
 	status = wmidev_evaluate_method(g->wdev, 0, method, &in, &out);
-	mutex_unlock(&g->lock);
+	mutex_unlock(&venator_wmi_lock);
 
 	if (ACPI_FAILURE(status))
 		return -EIO;
@@ -302,7 +301,7 @@ static const struct attribute_group *venator_gaming_groups[] = {
 
 /* ---------------------------------------------------- lightbar control */
 
-/* One lightbar call. Caller holds g->lock. */
+/* One lightbar call. Caller holds venator_wmi_lock. */
 static int lb_call(struct venator_gaming *g, u8 method, u8 *buf, size_t len)
 {
 	struct acpi_buffer in  = { len, buf };
@@ -404,12 +403,12 @@ static int wmbh_set_lightbar(struct venator_gaming *g)
 	int err;
 
 	/* Held across the whole zone sequence so writers can't interleave. */
-	mutex_lock(&g->lock);
+	mutex_lock(&venator_wmi_lock);
 	if (g->lb_mode == LB_MODE_ZONES)
 		err = wmbh_set_zones(g);
 	else
 		err = wmbh_set_effect(g);
-	mutex_unlock(&g->lock);
+	mutex_unlock(&venator_wmi_lock);
 	return err;
 }
 
@@ -422,11 +421,14 @@ static u8 wmbh_count_zones(struct venator_gaming *g)
 	struct acpi_buffer in  = { sizeof(in_buf), in_buf };
 	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
 	union acpi_object *obj;
+	acpi_status status;
 	u8 zones = 0;
 	int i;
 
-	if (ACPI_FAILURE(wmidev_evaluate_method(g->wdev, 0, WMBH_GET_LED,
-						&in, &out)))
+	mutex_lock(&venator_wmi_lock);
+	status = wmidev_evaluate_method(g->wdev, 0, WMBH_GET_LED, &in, &out);
+	mutex_unlock(&venator_wmi_lock);
+	if (ACPI_FAILURE(status))
 		return 0;
 
 	obj = out.pointer;
@@ -795,7 +797,6 @@ static int venator_gaming_probe(struct wmi_device *wdev, const void *ctx)
 	if (!g)
 		return -ENOMEM;
 	g->wdev = wdev;
-	mutex_init(&g->lock);
 
 	/* Sensible defaults for the lightbar state cache. */
 	g->lb_mode       = LB_MODE_BREATHING;

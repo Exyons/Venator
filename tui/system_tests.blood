@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-2.0-only
+namespace venator_tui
+
+priv fn at_system() -> App {
+    let a = at_screen(machine(), .System, 80, 40)
+    a.home = "/home/me"
+    // The version, which is asked for once.
+    let _ = a.receive(said("venator 1.0 (kernel module 1.0)\n"))
+    a
+}
+
+priv fn said(text: str) -> Event { Event.Finished { done: Done { args: [], error: .None, out: text.clone() } } }
+
+priv fn type_image(mut a: App, path: str) -> Vec<Effect> {
+    let _ = a.act(.StartImage, 0)
+    for c in std.text.chars(path) {
+        let code: u32 = c
+        let _ = a.act(.Type { code }, 0)
+    }
+    a.act(.Submit, 0)
+}
+
+/// What is handed to the terminal: the command, and whether it runs as root.
+priv fn handed(list: Vec<Effect>) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for e in list { if e is .Foreground { args, root } { out.push((std.text.join(args, " "), root)) } }
+    out
+}
+
+test "logo checked before sudo" {
+    let a = at_system()
+    let out = type_image(mut a, "/tmp/logo.png")
+    assert runs(out) == ["boot-logo check /tmp/logo.png"] && handed(out).is_empty()
+    let (_, after) = a.receive(done(.None))
+    assert handed(after) == [("boot-logo set /tmp/logo.png", true)]
+    // A bad image never gets that far.
+    let b = at_system()
+    let _ = type_image(mut b, "/tmp/bad.png")
+    let (_, none) = b.receive(done(.Some("venator: image refused: the file is damaged")))
+    assert handed(none).is_empty() && runs(none).is_empty()
+    assert (b.message ?? "").contains("damaged") && b.question.is_none()
+}
+
+test "a large image is only shrunk when asked" {
+    let a = at_system()
+    let _ = type_image(mut a, "/tmp/big.jpg")
+    let _ = a.receive(done(.Some("venator: image refused: 3840x2160; the limit on this screen is 1024x640. Add --resize to shrink it")))
+    assert a.message.is_none()
+    let t = screen_of(a, 80, 40)
+    assert t.contains("3840x2160") && t.contains("1024x640") && t.contains("Shrink it") && !t.contains("--resize")
+    let out = a.act(.Answer { yes: true }, 0)
+    assert runs(out) == ["boot-logo check --resize /tmp/big.jpg"] && handed(out).is_empty()
+    assert handed(a.receive(done(.None)).1) == [("boot-logo set --resize /tmp/big.jpg", true)]
+    // It doesn't ask for ever.
+    let b = at_system()
+    let _ = type_image(mut b, "/tmp/big.jpg")
+    let _ = b.receive(done(.Some("image refused: 9x9. Add --resize to shrink it")))
+    let _ = b.act(.Answer { yes: true }, 0)
+    let _ = b.receive(done(.Some("image refused: 9x9. Add --resize to shrink it")))
+    assert b.question.is_none() && b.message.is_some()
+    let c = at_system()
+    let _ = type_image(mut c, "/tmp/big.jpg")
+    let _ = c.receive(done(.Some("image refused: 9x9. Add --resize to shrink it")))
+    assert c.act(.Answer { yes: false }, 0).is_empty()
+}
+
+test "path with spaces and tilde" {
+    let paths: Vec<(str, str)> = [
+        ("~/My Pictures/logo one.png", "/home/me/My Pictures/logo one.png"), ("~", "/home/me")
+        ("  /a/b.gif  ", "/a/b.gif"), ("'/a/my logo.png'", "/a/my logo.png"), ("\"/a/my logo.png\"", "/a/my logo.png")
+        ("/a/my\\ logo.png", "/a/my logo.png"), ("logo.png", "logo.png"), ("-x.png", "./-x.png")
+        ("~other/x.png", "~other/x.png"), ("'", "'"), ("file:///a/my%20logo.png", "/a/my logo.png"), ("/a/100%.png", "/a/100%.png")
+    ]
+    for p in paths { assert image_path(p.0, "/home/me") == p.1 }
+    let a = at_system()
+    for e in type_image(mut a, "~/My Pictures/logo one.png") {
+        if e is .Run { job } { assert job.args == ["boot-logo", "check", "/home/me/My Pictures/logo one.png"] }
+    }
+    let b = at_system()
+    assert type_image(mut b, "   ").is_empty()
+}
+
+test "a long path is not cut off" {
+    let a = at_system()
+    let long: str = "/tmp"
+    for _ in 0..60 { long.push("/folder") }
+    assert runs(type_image(mut a, long)) == ["boot-logo check $long"]
+}
+
+test "leaving or quitting during the check installs nothing" {
+    let a = at_system()
+    let _ = type_image(mut a, "/tmp/logo.png")
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    assert handed(a.receive(done(.None)).1).is_empty()
+    let b = at_system()
+    let _ = type_image(mut b, "/tmp/logo.png")
+    let _ = b.act(.Quit, 0)
+    let (_, out) = b.receive(done(.None))
+    assert handed(out).is_empty() && count(out, "quit") == 1
+}
+
+test "Acer's logo comes back only after a yes" {
+    let a = at_system()
+    assert a.act(.AskResetLogo, 0).is_empty() && screen_of(a, 80, 40).contains("Acer's logo?")
+    assert a.act(.Answer { yes: false }, 0).is_empty()
+    let _ = a.act(.AskResetLogo, 0)
+    assert handed(a.act(.Answer { yes: true }, 0)) == [("boot-logo reset", true)]
+}
+
+test "stopping power managers isn't run as root" {
+    let a = at_system()
+    a.hw.managers = [("tuned", true)]
+    assert handed(a.act(.Managers { stop: true }, 0)) == [("power --detach-ppd", false)]
+}
+
+test "overdrive" {
+    let a = at_system()
+    assert a.setting(.Overdrive) == .Some(0)
+    assert runs(a.act(set(.Overdrive, 1), 0)) == ["misc lcd-overdrive on"]
+    let _ = a.receive(done(.None))
+    assert a.setting(.Overdrive) == .Some(1) && a.hw.overdrive == .Some(true)
+}
+
+test "keyboard timeout" {
+    let a = at_system()
+    let out = a.act(.Timeout { seconds: 30 }, 0)
+    assert a.prefs.timeout == 30 && count(out, "prefs") == 1
+    assert runs(out) == ["rgb static #c800ff --brightness 200 --timeout 30"]
+    let _ = a.receive(done(.None))
+    // Scenes keep it too, except profiles, which have their own.
+    let theme = Scene { kind: .Theme, name: "ocean" }
+    assert runs(a.act(.Apply { scene: theme }, 0)) == ["unified apply --timeout 30 ocean"]
+    let _ = a.receive(done(.None))
+    let mine = Scene { kind: .Profile, name: "mine" }
+    assert runs(a.act(.Apply { scene: mine }, 0)) == ["profile load mine"]
+}
+
+test "the timeout doesn't replace a running animation" {
+    let s = machine()
+    s.animation = true
+    let a = at_screen(s, .System, 80, 40)
+    let _ = a.receive(done(.None))
+    let out = a.act(.Timeout { seconds: 10 }, 0)
+    assert runs(out).is_empty() && count(out, "prefs") == 1 && a.prefs.timeout == 10
+    assert (a.notice ?? "").contains("next")
+}
+
+test "choosing a theme" {
+    let a = at_system()
+    let t = screen_of(a, 80, 40)
+    assert click_on(mut t, a, "Predator red") == .Some(Action.Theme { kind: .Red })
+    assert count(a.act(.Theme { kind: .Red }, 0), "prefs") == 1 && a.prefs.theme == .Red
+}
+
+test "versions are read once" {
+    let a = App.new(machine(), Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    assert runs(a.act(.Go { screen: .System }, 0)) == ["--version"]
+    let _ = a.receive(said("venator 1.0 (kernel module 1.0)\n"))
+    let t = screen_of(a, 80, 40)
+    assert t.contains("Command") && t.contains("1.0 (kernel module 1.0)") && t.contains("Interface") && t.contains("1.1")
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    assert a.act(.Go { screen: .System }, 0).is_empty()
+    // Only its first line, and only from `venator`.
+    for text in ["", "true (GNU coreutils) 9.12\nLicense\n", "venator 1.1\nmore\n"] {
+        let c = App.new(machine(), Prefs.defaults(), small_keymap())
+        let _ = c.act(.Go { screen: .System }, 0)
+        let _ = c.receive(said(text))
+        assert c.version == (if text.starts_with("venator") { Option<str>.Some("1.1") } else { Option<str>.None })
+    }
+    // A failure isn't worth an error message.
+    let b = App.new(machine(), Prefs.defaults(), small_keymap())
+    let _ = b.act(.Go { screen: .System }, 0)
+    let _ = b.receive(done(.Some("no such option")))
+    assert b.message.is_none()
+}
+
+test "missing system features hidden" {
+    let s = machine()
+    s.overdrive = .None
+    s.boot_logo = false
+    s.keyboard = .None
+    let t = screen_of(at_screen(s, .System, 80, 40), 80, 40)
+    for text in ["overdrive", "Boot logo", "Keyboard light"] { assert !t.contains(text) }
+    assert t.contains("Theme") && t.contains("Versions")
+}
+
+test "boot logo support is read from the firmware's tables" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        let before = read_state(p)
+        assert !before.boot_logo
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "sys/firmware/dmi/entries/172-0"))?
+        assert read_state(p).boot_logo && !read_quick(p, before, false).boot_logo
+    }
+}
+
+test "typing an image path" {
+    let a = at_system()
+    let t = screen_of(a, 80, 40)
+    assert click_on(mut t, a, "Choose an image") == .Some(Action.StartImage)
+    let _ = a.act(.StartImage, 0)
+    let _ = a.act(.Type { code: 'x' }, 0)
+    assert screen_of(a, 80, 40).contains("x▏")
+}
+
+test "after typing, Enter doesn't reach the power modes" {
+    let cases: Vec<(Screen, Action, Action)> = [
+        (.Lights, .StartHex, .StartHex), (.Scenes, .StartFilter, .StartFilter), (.Scenes, .StartSave, .StartSave)
+        (.System, .StartImage, .StartImage), (.Keyboard, .StartKeys, .StartKeys), (.Scenes, .StartHex, .StartHex)
+    ]
+    for c in cases {
+        for last in [Action.Cancel, Action.Submit] {
+            let a = at_screen(machine(), c.0, 80, 40)
+            let t = screen_of(a, 80, 40)
+            let seen = Seen.nothing()
+            settle_focus(a, mut t.rt, mut seen)
+            let _ = a.act(c.1, 0)
+            show(mut t, a)
+            settle_focus(a, mut t.rt, mut seen)
+            let _ = a.act(last, 0)
+            show(mut t, a)
+            settle_focus(a, mut t.rt, mut seen)
+            let hit = action_for(key(terminal.KEY_ENTER), a, mut t.rt)
+            assert !(hit is .Some(.Power { .. }))
+        }
+    }
+}
+
+test "after a question, Enter doesn't reach the power modes" {
+    for asked in [Action.AskResetLogo, set(.Calibration, 1)] {
+        let a = at_screen(machine(), if asked == Action.AskResetLogo { .System } else { .Battery }, 80, 40)
+        let t = screen_of(a, 80, 40)
+        let seen = Seen.nothing()
+        settle_focus(a, mut t.rt, mut seen)
+        let _ = a.act(asked, 0)
+        show(mut t, a)
+        settle_focus(a, mut t.rt, mut seen)
+        let _ = a.act(.Answer { yes: false }, 0)
+        show(mut t, a)
+        settle_focus(a, mut t.rt, mut seen)
+        assert !(action_for(key(terminal.KEY_ENTER), a, mut t.rt) is .Some(.Power { .. }))
+    }
+}
+
+test "choosing a logo says what to do, step by step" {
+    provide { std.sys.Host } {
+        for size in [(60u16, 20u16), (80, 24), (110, 45), (190, 47)] {
+            let a = at_system()
+            a.resize(size.0, size.1)
+            let _ = a.act(.StartImage, 0)
+            let t = screen_of(a, size.0, size.1)
+            for text in ["Drag", "type", "JPEG, PNG, GIF, BMP, WebP", "Enter", "too large.", "password when the terminal asks.", "switch on.", "Esc", "~/Pictures/logo.png"] {
+                if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
+                assert t.contains(text)
+            }
+            assert click_on(mut t, a, "Check the image") == .Some(Action.Submit) && click_on(mut t, a, "Cancel") == .Some(Action.Cancel)
+            // The example makes room for what is typed, and the end of a long path stays in view.
+            for _ in 0..30 {
+                let _ = a.act(.Type { code: 'a' }, 0)
+                let _ = a.act(.Type { code: '/' }, 0)
+            }
+            let _ = a.act(.Type { code: 'z' }, 0)
+            let u = screen_of(a, size.0, size.1)
+            assert u.contains("a/z▏") && !u.contains("logo.png")
+            assert tui.lint_layout(u.rt.view.decl, u.rt.laid).is_empty()
+        }
+    }
+}
+
+test "an empty path doesn't check anything" {
+    let a = at_system()
+    let _ = a.act(.StartImage, 0)
+    assert runs(a.act(.Submit, 0)).is_empty() && a.typing.is_some()
+}
+
+test "every theme can be clicked at every size" {
+    for size in [(60u16, 20u16), (80, 24), (100, 34), (110, 45), (190, 47)] {
+        let a = at_system()
+        a.resize(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        for i in 0..THEMES.len() {
+            let (kind, name) = THEMES[i]
+            let word = name[..name.find(" ") ?? name.len()].clone()
+            assert click_on(mut t, a, word) == .Some(Action.Theme { kind })
+        }
+    }
+}
