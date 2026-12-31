@@ -4,45 +4,80 @@
 namespace venator_tui
 
 const TAG_FAN: u32 = 100
-const FAN_COLS: u16 = 12
+/// Rows of a fan. `fan_columns` says how wide it is.
 const FAN_ROWS: u16 = 6
+const FAN_ROWS_LARGE: u16 = 10
 const FAN_BLADES: u32 = 5
-const FAN_SIZE: u64 = 24
 const FULL_TURN: f32 = 6.2831855
 
-/// Whether a dot belongs to the fan. `phase` is how far it has turned, counted
-/// in blades.
-pub fn fan_dot(x: u64, y: u64, phase: f32) -> bool {
-    let dx = x.to_f32() - (FAN_SIZE - 1).to_f32() / 2.0
-    let dy = y.to_f32() - (FAN_SIZE - 1).to_f32() / 2.0
+/// How much taller than wide the terminal's cells are, from the size of the
+/// window in pixels. Many terminals don't tell; then it is the usual two.
+pub fn cell_aspect(ws: terminal.Winsize) -> f32 {
+    if ws.ws_xpixel == 0 || ws.ws_ypixel == 0 || ws.ws_col == 0 || ws.ws_row == 0 { return 2.0 }
+    let wide = ws.ws_xpixel.to_f32() / ws.ws_col.to_f32()
+    let tall = ws.ws_ypixel.to_f32() / ws.ws_row.to_f32()
+    let aspect = tall / wide
+    if aspect < 1.4 || aspect > 2.8 { 2.0 } else { aspect }
+}
+
+/// The columns that make a fan as wide as it is high.
+pub fn fan_columns(rows: u16, aspect: f32) -> u16 { std.f32.round(rows.to_f32() * aspect).to_u16() }
+
+/// Where a dot is, seen from the middle of a fan that is 24 wide.
+pub fn fan_spot(x: u64, y: u64, cols: u64, rows: u64, aspect: f32) -> (f32, f32) {
+    // A cell is two dots wide and four high.
+    let (w, h) = ((cols * 2).to_f32(), (rows * 4).to_f32())
+    let tall = aspect / 2.0
+    let scale = 24.0 / std.f32.min(w, h * tall)
+    ((x.to_f32() - (w - 1.0) / 2.0) * scale, (y.to_f32() - (h - 1.0) / 2.0) * tall * scale)
+}
+
+/// Whether a dot belongs to a fan: the hub, the blades and the round frame.
+/// `phase` is how far it has turned, counted in blades.
+pub fn fan_dot(dx: f32, dy: f32, phase: f32) -> bool {
     let r = std.f32.sqrt(dx * dx + dy * dy)
     if r < 2.6 { return true }
-    if r < 3.6 || r > 11.9 { return false }
+    if r < 3.6 || r > FAN_EDGE { return false }
+    if r > FAN_FRAME { return true }
+    if r > 9.6 { return false }
     // The blades bend back towards their tips.
     let at = std.f32.atan2(dy, dx) / FULL_TURN * FAN_BLADES.to_f32() - phase + r * 0.07
     std.f32.rem_euclid(at, 1.0) < 0.56
 }
 
+/// The outside and the inside of the frame around the blades.
+const FAN_EDGE: f32 = 12.0
+const FAN_FRAME: f32 = 10.7
+
 /// Where a cell's dots are, and the bit of each in a braille character.
 const DOTS: [(u64, u64, u32); 8] = [(0, 0, 1), (0, 1, 2), (0, 2, 4), (1, 0, 8), (1, 1, 16), (1, 2, 32), (0, 3, 64), (1, 3, 128)]
 
-/// `top` is the fan's first row, which can be scrolled out of `area`.
-priv fn paint_fan(a: App, i: u64, area: ui.tokens.Area, top: i64, mut g: terminal.Grid) {
+/// `top` is the first of the fan's `rows`, which can be scrolled out of `area`.
+priv fn paint_fan(a: App, i: u64, area: ui.tokens.Area, top: i64, rows: u64, mut g: terminal.Grid) {
     if i >= a.hw.fans.len() { return }
     let turned: f32 = if i < a.turns.len() { a.turns[i] } else { 0.0 }
-    let ground = if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(BACKGROUND) }
+    let ground = ground_of(a.prefs.theme)
     let still = a.hw.fans[i] == 0
-    let colour = terminal.Color.Ansi { idx: if still { 8 } else { 9 } }
-    if accent_of(a.prefs.theme, a.kb) is .Some(accent) { colour = ink(if still { Rgb { r: 138, g: 141, b: 147 } } else { accent }) }
-    for row in 0..FAN_ROWS.to_u64() {
+    let own = a.prefs.theme == .Terminal
+    let colour = if own { if still { terminal.Color.Ansi { idx: 8 } } else { terminal.Color.Default } } else { ink(if still { tones(a.prefs.theme).dim } else { tones(a.prefs.theme).accent }) }
+    let frame = if own { terminal.Color.Ansi { idx: 8 } } else { ink(tones(a.prefs.theme).dim) }
+    let cols = fan_columns(rows.to_u16(), a.aspect).to_u64()
+    for row in 0..rows {
         let y = top + row.to_i64()
         if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
-        for col in 0..std.num.min(area.w, FAN_COLS).to_u64() {
+        for col in 0..std.num.min(area.w.to_u64(), cols) {
             let code: u32 = 0x2800
-            for d in DOTS { if fan_dot(col * 2 + d.0, row * 4 + d.1, turned * FAN_BLADES.to_f32()) { code += d.2 } }
+            // The frame is quieter than what turns in it.
+            let inside = false
+            for d in DOTS {
+                let (dx, dy) = fan_spot(col * 2 + d.0, row * 4 + d.1, cols, rows, a.aspect)
+                if !fan_dot(dx, dy, turned * FAN_BLADES.to_f32()) { continue }
+                code += d.2
+                if dx * dx + dy * dy < FAN_FRAME * FAN_FRAME { inside = true }
+            }
             let text = ""
             if std.text.Char.check(code) is .Some(c) { std.text.push_char(mut text, c) }
-            let _ = terminal.put_str(mut g, area.x.to_u64() + col, y.to_u64(), text, plain(colour, ground, 0))
+            let _ = terminal.put_str(mut g, area.x.to_u64() + col, y.to_u64(), text, plain(if inside { colour } else { frame }, ground, 0))
         }
     }
 }

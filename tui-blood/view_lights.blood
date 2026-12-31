@@ -3,12 +3,28 @@
 // effect.
 namespace venator_tui
 
-/// Wider than this, the sliders get hard to use.
-const WIDEST: u16 = 116
+/// Wider than this, the eyes have too far to go.
+const WIDEST: u16 = 120
 
-priv fn swatch(mut v: tui.View<Action>, p: Palette, c: Rgb) {
-    v.text("██", foreground: c.packed(), background: p.bg)
+/// Ready-made colours.
+pub const PRESETS: [Rgb; 9] = [
+    Rgb { r: 255, g: 42, b: 42 }, Rgb { r: 255, g: 138, b: 0 }, Rgb { r: 255, g: 216, b: 0 }, Rgb { r: 46, g: 230, b: 107 }
+    Rgb { r: 0, g: 208, b: 255 }, Rgb { r: 42, g: 123, b: 255 }, Rgb { r: 200, g: 0, b: 255 }, Rgb { r: 255, g: 79, b: 163 }
+    Rgb { r: 255, g: 255, b: 255 }
+]
+
+/// A compact effect tile: two cells of preview, the name, and a gap.
+const SMALL_TILE: u16 = 14
+const TILE_GAP: u16 = 2
+const COLUMN_GAP: u16 = 4
+
+/// The space beside the content. Wide windows have it centred.
+pub fn margin(a: App) -> u16 {
+    let least: u16 = if a.cols < 90 { 2 } else { 3 }
+    std.num.min(255, std.num.max(least, if a.cols > WIDEST { (a.cols - WIDEST) / 2 } else { 0 }))
 }
+
+pub fn content_width(a: App) -> u16 { a.cols - 2 * margin(a) }
 
 priv fn zone_name(i: u64, count: u64) -> str {
     if count != 3 { return "zone ${i + 1}" }
@@ -21,115 +37,246 @@ priv fn zone_name(i: u64, count: u64) -> str {
 
 priv fn key_count(cells: Vec<u64>) -> str { if cells.len() == 1 { "1 key" } else { "${cells.len()} keys" } }
 
-/// The current target in words.
-priv fn target_text(a: App) -> str {
-    if a.both() { return "of both" }
-    match a.target {
-        .Keyboard => "of the keyboard",
-        .Lightbar => "of the whole lightbar",
-        .Zone { index } => {
-            let count: u64 = 0
-            if a.bar is .Some(bar) { count = bar.zones.len() }
-            "of the ${zone_name(index, count)}${if count == 3 { " zone" } else { "" }}"
-        },
-        .Keys { cells } => if cells.is_empty() { "click a key" } else { "of ${key_count(cells)}" },
-    }
-}
-
-/// A block in the colour of a light. Clicking anywhere on it selects it, and
-/// the selected ones have a marker.
-priv fn block(mut v: tui.View<Action>, p: Palette, key: str, name: str, c: Option<Rgb>, on: bool, target: Target) {
-    let focused = v.is_focused(v.child_id(key))
-    let face = c ?? Rgb { r: 42, g: 44, b: 49 }
-    let text = if contrast(face, BLACK) > 6.0 { BLACK } else { Rgb { r: 255, g: 255, b: 255 } }
-    v.button(key, if on { "▶ $name" } else { "  $name" }, Action.PickTarget { target: target.clone() }, width: .Fill
-        foreground: text.packed(), background: face.packed(), bold: on, underline: focused)
-}
-
-priv fn targets(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
-    let on_kb = a.target is .Keyboard
-    let on_bar = a.on_bar()
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        label(mut v, p, "CHANGE")
-        if a.kb.is_some() { chip(mut v, p, Chip { key: "to-kb", label: "Keyboard", on: on_kb, action: .PickTarget { target: .Keyboard } }) }
-        if a.bar.is_some() { chip(mut v, p, Chip { key: "to-bar", label: "Lightbar", on: on_bar, action: .PickTarget { target: .Lightbar } }) }
-    }
-    if roomy { v.spacer(.fixed(1), .fixed(1)) }
-    if a.kb is .Some(kb) {
-        v.row(width: .Fill, height: .fixed(1)) { mut v =>
-            label(mut v, p, "")
-            let c: Option<Rgb> = if uses_colour(kb.mode) { .Some(kb.color) } else { .None }
-            block(mut v, p, "kb-block", "keyboard: ${mode_label(kb.mode)}", c, on_kb, .Keyboard)
-        }
-        if roomy { v.spacer(.fixed(1), .fixed(1)) }
-    }
-    if a.bar is .Some(bar) {
-        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
-            v.text("", background: p.bg, width: .fixed(LABEL_WIDTH - 1))
-            let count = bar.zones.len()
-            let shown = bar.mode == "zones" || bar_uses_colour(bar.mode)
-            if count == 0 { block(mut v, p, "bar-block", "lightbar: ${bar.mode}", if shown { .Some(bar.color) } else { .None }, on_bar, .Lightbar) }
-            for i in 0..count {
-                let target = Target.Zone { index: i }
-                let on = a.target is .Lightbar || a.target == target
-                block(mut v, p, "zone-$i", zone_name(i, count), if shown { .Some(zone_colour(bar, i)) } else { .None }, on, target)
-            }
-        }
-    }
-}
-
-priv fn colour_row(a: App, mut v: tui.View<Action>, p: Palette) {
-    if a.typing is .Some(t) && (t.field == .Hex || t.field == .Keys) {
-        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
-            v.text(if t.field == .Hex { "new colour" } else { "key names" }, foreground: p.accent, background: p.bg, bold: true)
-            v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
-            v.text(if t.field == .Hex { "such as c800ff" } else { "such as W,A,S,D" }, foreground: p.muted, background: p.bg)
-        }
-        return
-    }
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        label(mut v, p, "COLOUR")
-        swatch(mut v, p, a.colour())
-        chip(mut v, p, Chip { key: "hex", label: a.colour().hex(), on: false, action: .StartHex })
-        v.text("${target_text(a)}  ", foreground: p.accent, background: p.bg, bold: true)
-        for i in 0..a.prefs.recent.len() {
-            let c = a.prefs.recent[i]
-            let key = "recent-$i"
-            let focused = v.is_focused(v.child_id(key))
-            v.button(key, if focused { "▣ " } else { "■ " }, Action.Hex { text: c.hex() }, padding: tui.Insets.zero()
-                foreground: c.packed(), background: p.bg)
-        }
-    }
+/// With a capital letter.
+pub fn titled(text: str) -> str {
+    if text.is_empty() { return "" }
+    let first = text.byte(0)
+    if first < 'a' || first > 'z' { return text.clone() }
+    let out: str = std.text.ascii_upper_str(text[..1].clone())
+    out.push(text[1..])
+    out
 }
 
 /// The driver calls painted keys `perkey`.
 pub fn mode_label(mode: str) -> str { if mode == "perkey" { "painted" } else { mode.clone() } }
 
-priv fn effects(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
-    let now = a.mode()
-    let chips: Vec<Chip> = []
-    for n in a.effects() { chips.push(Chip { key: "fx-$n", label: mode_label(n), on: n == now, action: .Effect { name: n.clone() } }) }
-    chip_group(mut v, p, "EFFECT", chips, width)
-    if a.has_speed() { slider_row(mut v, p, a, "speed", .Speed) }
-    if a.has_direction() {
-        let current = ""
-        if a.kb is .Some(kb) { current = kb.direction ?? "" }
-        let ways: Vec<Chip> = []
-        for d in ["right", "left", "up", "down", "clockwise", "anticlockwise"] {
-            ways.push(Chip { key: "way-$d", label: d.clone(), on: d == current, action: .Direction { name: d.clone() } })
-        }
-        chip_group(mut v, p, "direction", ways, width)
+/// How the controls are laid out.
+@derive(Copy)
+pub struct Plan {
+    /// The effects are beside the colour, with large previews.
+    pub wide: bool
+    /// Rows of the laptop picture; 0 leaves it out.
+    pub picture: u16
+    pub field: u16
+    /// Empty rows to put between the groups.
+    pub gaps: u64
+    /// Effects in one row.
+    pub per: u64
+    /// Rows for the effects.
+    pub lines: u64
+}
+
+/// The most effects any target here has, so picking another target doesn't
+/// move everything.
+priv fn most_effects(a: App) -> u64 {
+    if a.both() { return a.effects().len() }
+    let n: u64 = 0
+    if a.kb is .Some(kb) { n = kb.modes.len() }
+    if a.screen == .Lights && a.bar is .Some(bar) { n = std.num.max(n, bar.modes.len()) }
+    n
+}
+
+priv fn lines_for(n: u64, per: u64) -> u64 { (n + per - 1) / per }
+
+/// A direction for a narrow window.
+priv fn way_label(way: str) -> str {
+    match way {
+        "right" => "→",
+        "left" => "←",
+        "up" => "↑",
+        "down" => "↓",
+        _ => titled(way),
     }
 }
 
-pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
-    colour_row(a, mut v, p)
-    if roomy { v.spacer(.fixed(1), .fixed(1)) }
-    slider_row(mut v, p, a, "hue", .Hue)
-    slider_row(mut v, p, a, "saturation", .Saturation)
-    slider_row(mut v, p, a, "brightness", .Brightness)
-    if roomy { v.spacer(.fixed(1), .fixed(1)) }
-    effects(a, mut v, p, width)
+priv fn direction_chips(a: App) -> Vec<Chip> {
+    let chips: Vec<Chip> = []
+    if !a.has_direction() { return chips }
+    let current = ""
+    if a.kb is .Some(kb) { current = kb.direction ?? "" }
+    for d in ["right", "left", "up", "down", "clockwise", "anticlockwise"] {
+        chips.push(Chip { key: "way-$d", label: if a.cols < 78 { way_label(d) } else { titled(d) }, on: d == current, action: .Direction { name: d.clone() } })
+    }
+    chips
+}
+
+/// Rows that only some effects need.
+priv fn more_rows(a: App, width: u16) -> u64 {
+    (if a.has_speed() { 1 } else { 0 }) + chip_rows(direction_chips(a), width - LABEL_WIDTH).len()
+}
+
+/// Fits the controls into `room` rows. `front` is the Lights screen, which has
+/// the picture and one row to pick a target.
+pub fn plan_for(a: App, room: u64, front: bool) -> Plan {
+    let width = content_width(a)
+    let n = std.num.max(1, most_effects(a))
+    let targets: u64 = if front { 1 } else { 0 }
+    if width >= 74 {
+        let right = width - COLUMN_GAP - (width - COLUMN_GAP) / 2
+        let per = std.num.max(1, std.num.min(4, ((right + TILE_GAP) / 12).to_u64()))
+        let lines = lines_for(n, per)
+        let tall = std.num.max(9, lines * 3 - 1)
+        let used = targets * 2 + tall + 2
+        // Keep two rows free for speed and direction, if possible.
+        let picture: u64 = 0
+        if room >= used + 8 { picture = room - used - 3 } else if room >= used + 6 { picture = 5 }
+        if (front && picture >= 5) || (!front && room >= used) {
+            return Plan { wide: true, picture: if front && !a.mono { std.num.min(14, picture).to_u16() } else { 0 }, field: (tall - 4).to_u16(), gaps: 9, per, lines }
+        }
+    }
+    let per = std.num.max(1, ((width + 1) / SMALL_TILE).to_u64())
+    let lines = lines_for(n, per)
+    // One row for the targets or the colours, three for the field, one for
+    // the brightness.
+    let used = lines + 5
+    let gaps: u64 = 4
+    let picture: u64 = 0
+    if front {
+        while gaps > 1 && room < used + gaps + 5 { gaps -= 1 }
+        if room >= used + gaps + 5 { picture = std.num.min(11, room - used - gaps) }
+        // An empty row before the messages.
+        if picture > 5 && room == used + gaps + picture { picture -= 1 }
+    }
+    let left: u64 = if room > used + picture { room - used - picture } else { 0 }
+    let more = more_rows(a, width)
+    left = if left > more { left - more } else { 0 }
+    gaps = std.num.min(4, left)
+    let spare = left - gaps
+    let field = 3 + std.num.min(5, if spare > 0 { spare - 1 } else { 0 })
+    Plan { wide: false, picture: if a.mono { 0 } else { picture.to_u16() }, field: field.to_u16(), gaps, per, lines }
+}
+
+priv fn gap(mut v: tui.View<Action>) { v.spacer(.fixed(1), .fixed(1)) }
+
+/// A colour to pick with one click.
+priv fn swatch(mut v: tui.View<Action>, key: str, c: Rgb, width: u16) {
+    let focused = v.is_focused(v.child_id(key))
+    let text = if contrast(c, BLACK) > 6.0 { BLACK } else { WHITE }
+    v.row(width: .fixed(width), height: .fixed(1), background: c.packed()) { mut v =>
+        v.button(key, if focused { "●" } else { " " }, Action.Hex { text: c.hex() }, width: .Fill, padding: tui.Insets.zero(), foreground: text.packed(), background: c.packed())
+    }
+}
+
+priv fn hex_chip(a: App, mut v: tui.View<Action>, p: Palette) {
+    chip(mut v, p, Chip { key: "hex", label: a.colour().hex(), on: false, action: .StartHex })
+}
+
+/// The text field that takes the place of the colours. False when nothing is
+/// being typed here.
+priv fn typing_row(a: App, mut v: tui.View<Action>, p: Palette) -> bool {
+    let .Some(t) = a.typing else { return false }
+    if t.field != .Hex && t.field != .Keys { return false }
+    let hex = t.field == .Hex
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(if hex { "New colour" } else { "Key names" }, foreground: p.fg, background: p.bg, bold: true)
+        v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+        v.text(if hex { "such as c800ff" } else { "such as W,A,S,D" }, foreground: p.muted, background: p.bg)
+    }
+    true
+}
+
+/// As many ready-made colours as fit in `room`, two cells each.
+priv fn small_swatches(mut v: tui.View<Action>, room: u16) {
+    for i in 0..std.num.min(PRESETS.len(), (room / 3).to_u64()) {
+        swatch(mut v, "preset-$i", PRESETS[i], 2)
+        v.spacer(.fixed(1), .fixed(1))
+    }
+}
+
+priv fn field(mut v: tui.View<Action>, p: Palette, rows: u16) {
+    let focused = v.is_focused(v.child_id("hue"))
+    v.canvas("hue", tag: TAG_HUE + (if focused { FOCUSED } else { 0 }), width: .Fill, height: .fixed(rows), focusable: true, background: p.bg)
+}
+
+/// The colour field, the exact colour, and colours to pick.
+priv fn colour_column(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u16) {
+    field(mut v, p, plan.field)
+    gap(mut v)
+    if !typing_row(a, mut v, p) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            hex_chip(a, mut v, p)
+            v.spacer(.Fill, .fixed(1))
+            if !a.prefs.recent.is_empty() { v.text("Recent ", foreground: p.muted, background: p.bg) }
+            for i in 0..a.prefs.recent.len() {
+                if i > 0 { v.spacer(.fixed(1), .fixed(1)) }
+                swatch(mut v, "recent-$i", a.prefs.recent[i], 2)
+            }
+        }
+    }
+    gap(mut v)
+    let each = (width + 1) / PRESETS.len().to_u16()
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v => for i in 0..PRESETS.len() { swatch(mut v, "preset-$i", PRESETS[i], each - 1) } }
+}
+
+priv fn effect_name(mut v: tui.View<Action>, p: Palette, a: App, name: str) {
+    chip(mut v, p, Chip { key: "fx-$name", label: titled(mode_label(name)), on: name == a.mode(), action: .Effect { name: name.clone() } })
+}
+
+/// The effects, each with a moving preview.
+priv fn tiles(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u16) {
+    let list = a.effects()
+    let per = plan.per
+    let gaps = TILE_GAP * (per.to_u16() - 1)
+    let each: u16 = if plan.wide { (width - gaps) / per.to_u16() } else { 2 }
+    for line in 0..lines_for(list.len(), per) {
+        if plan.wide && line > 0 { gap(mut v) }
+        let from = line * per
+        let to = std.num.min(list.len(), from + per)
+        if plan.wide {
+            v.row(width: .Fill, height: .fixed(2), gap: TILE_GAP.to_u8()) { mut v =>
+                for i in from..to {
+                    v.col(width: .fixed(each), height: .fixed(2)) { mut v =>
+                        v.canvas("tile-$i", tag: TAG_TILE + i.to_u32(), width: .Fill, height: .fixed(1), background: p.bg)
+                        v.row(width: .Fill, height: .fixed(1)) { mut v => effect_name(mut v, p, a, list[i]) }
+                    }
+                }
+            }
+        } else {
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                for i in from..to {
+                    v.row(width: .fixed(SMALL_TILE), height: .fixed(1)) { mut v =>
+                        v.canvas("tile-$i", tag: TAG_TILE + i.to_u32(), width: .fixed(2), height: .fixed(1), background: p.bg)
+                        effect_name(mut v, p, a, list[i])
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Colour, brightness and effect of the target. Lights has the colours in its
+/// row of targets when `plan` is small, the other screens have them here.
+pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u16) {
+    let rest = plan.gaps
+    if plan.wide {
+        let left = (width - COLUMN_GAP) / 2
+        let right = width - COLUMN_GAP - left
+        v.row(width: .Fill, height: .Hug, gap: COLUMN_GAP.to_u8()) { mut v =>
+            v.col(width: .fixed(left), height: .Hug) { mut v => colour_column(a, mut v, p, plan, left) }
+            v.col(width: .fixed(right), height: .fixed(plan.field + 4)) { mut v => tiles(a, mut v, p, plan, right) }
+        }
+        gap(mut v)
+    } else {
+        if a.screen != .Lights && !typing_row(a, mut v, p) {
+            v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                hex_chip(a, mut v, p)
+                v.spacer(.fixed(2), .fixed(1))
+                small_swatches(mut v, width - 12)
+            }
+        }
+        field(mut v, p, plan.field)
+        if rest > 0 {
+            gap(mut v)
+            rest -= 1
+        }
+    }
+    slider_row(mut v, p, a, "Brightness", .Brightness)
+    if a.has_speed() { slider_row(mut v, p, a, "Speed", .Speed) }
+    chip_group(mut v, p, "Direction", direction_chips(a), width)
+    if !plan.wide {
+        if rest > 0 { gap(mut v) }
+        tiles(a, mut v, p, plan, width)
+    }
 }
 
 priv fn no_driver(mut v: tui.View<Action>, p: Palette) {
@@ -138,45 +285,104 @@ priv fn no_driver(mut v: tui.View<Action>, p: Palette) {
     v.text("If that fails, install it again with: sudo ./install.sh", foreground: p.muted, background: p.bg)
 }
 
-pub fn content_width(a: App) -> u16 { std.num.min(WIDEST, a.cols - 2) }
+/// The keyboard, the lightbar and its zones.
+priv fn target_chips(a: App) -> Vec<Chip> {
+    let chips: Vec<Chip> = []
+    if a.kb.is_some() { chips.push(Chip { key: "to-kb", label: "Keyboard", on: a.target is .Keyboard, action: .PickTarget { target: .Keyboard } }) }
+    if a.bar is .Some(bar) {
+        chips.push(Chip { key: "to-bar", label: "Lightbar", on: a.target is .Lightbar, action: .PickTarget { target: .Lightbar } })
+        let n = bar.zones.len()
+        for i in 0..n {
+            let target = Target.Zone { index: i }
+            chips.push(Chip { key: "zone-$i", label: titled(zone_name(i, n)), on: a.target == target, action: .PickTarget { target: target.clone() } })
+        }
+    }
+    chips
+}
 
 pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
+    let side = tui.Insets.x(margin(a).to_u8())
     if a.kb.is_none() && a.bar.is_none() {
-        no_driver(mut v, p)
+        v.col(width: .Fill, height: .Hug, padding: side) { mut v => no_driver(mut v, p) }
         return
     }
     let width = content_width(a)
-    let roomy = a.rows >= 26
-    v.col(width: .fixed(width), height: .Hug) { mut v =>
-        targets(a, mut v, p, roomy)
-        v.spacer(.fixed(1), .fixed(1))
-        controls(a, mut v, p, width, roomy)
+    let plan = plan_for(a, body_rows(a), true)
+    // The light of the lightbar goes all the way to the window's edges.
+    if plan.picture > 0 {
+        v.canvas("picture", tag: TAG_PICTURE, width: .Fill, height: .fixed(plan.picture), background: p.bg)
+        if plan.gaps > 0 { gap(mut v) }
+    }
+    v.col(width: .Fill, height: .Hug, padding: side) { mut v =>
+        let chips = target_chips(a)
+        let used: u16 = 0
+        for c in chips { used += c.width() }
+        if plan.wide || !typing_row(a, mut v, p) {
+            if used + 11 > width {
+                chip_lines(mut v, p, chips, width)
+            } else {
+                v.row(width: .Fill, height: .fixed(1)) { mut v =>
+                    for c in chips { chip(mut v, p, c) }
+                    if !plan.wide {
+                        v.spacer(.Fill, .fixed(1))
+                        small_swatches(mut v, width - used - 10)
+                        hex_chip(a, mut v, p)
+                    }
+                }
+            }
+        }
+        if plan.wide || plan.gaps > 1 { gap(mut v) }
+        let inner = plan
+        if !plan.wide { inner.gaps = if plan.gaps > 2 { plan.gaps - 2 } else { 0 } }
+        controls(a, mut v, p, inner, width)
     }
 }
 
+/// The keys may use the margins as well, so that they stay readable in a small
+/// window.
+fn keys_scale(a: App) -> u64 { key_scale(std.num.min(WIDEST, a.cols - 2)) }
+
 pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
+    let side = margin(a)
+    let inset = tui.Insets.x(side.to_u8())
     if a.kb.is_none() {
-        no_driver(mut v, p)
+        v.col(width: .Fill, height: .Hug, padding: inset) { mut v => no_driver(mut v, p) }
         return
     }
     let width = content_width(a)
+    let drawn: u64 = if a.keymap.cells.is_empty() { 1 } else { 1 + layout_rows(a.keymap) * key_height(a) }
+    let room = body_rows(a)
+    let plan = plan_for(a, if room > drawn + 2 { room - drawn - 2 } else { 0 }, false)
     let roomy = a.rows >= 30
-    v.col(width: .fixed(width), height: .Hug) { mut v =>
+    v.col(width: .Fill, height: .Hug, padding: inset) { mut v =>
         if a.keymap.cells.is_empty() {
             v.text("There is no key map, so keys can't be chosen. Make one with: venator map", foreground: p.muted, background: p.bg, width: .Fill)
         } else {
             v.row(width: .Fill, height: .fixed(1)) { mut v =>
-                label(mut v, p, "CHANGE")
-                chip(mut v, p, Chip { key: "all-keys", label: "whole keyboard", on: a.target is .Keyboard, action: .PickTarget { target: .Keyboard } })
+                chip(mut v, p, Chip { key: "all-keys", label: "Whole keyboard", on: a.target is .Keyboard, action: .PickTarget { target: .Keyboard } })
                 let some = ""
-                if a.target is .Keys { cells } { if !cells.is_empty() { some = key_count(cells) } }
-                chip(mut v, p, Chip { key: "to-keys", label: if some.is_empty() { "key names…" } else { some.clone() }, on: !some.is_empty(), action: .StartKeys })
-                if a.kb_before.is_some() { chip(mut v, p, Chip { key: "undo", label: "undo", on: false, action: .ResetKeys }) }
+                let none = false
+                if a.target is .Keys { cells } {
+                    none = cells.is_empty()
+                    if !none { some = key_count(cells) }
+                }
+                chip(mut v, p, Chip { key: "to-keys", label: if some.is_empty() { "Key names…" } else { some.clone() }, on: !some.is_empty(), action: .StartKeys })
+                if a.kb_before.is_some() { chip(mut v, p, Chip { key: "undo", label: "Undo", on: false, action: .ResetKeys }) }
+                v.text(if none { " Click a key" } else { "" }, foreground: p.muted, background: p.bg)
             }
-            if roomy { v.spacer(.fixed(1), .fixed(1)) }
-            v.canvas("keys", tag: TAG_KEYS, width: .fixed(layout_width(key_scale(width))), height: .fixed((layout_rows(a.keymap) * key_height(a)).to_u16()), background: p.bg)
+            if roomy { gap(mut v) }
         }
-        if roomy { v.spacer(.fixed(1), .fixed(1)) }
-        controls(a, mut v, p, width, roomy)
+    }
+    if !a.keymap.cells.is_empty() {
+        let wide = layout_width(keys_scale(a))
+        let left = if wide > width { (a.cols - wide) / 2 } else { side }
+        v.row(width: .Fill, height: .Hug) { mut v =>
+            v.spacer(.fixed(left), .fixed(1))
+            v.canvas("keys", tag: TAG_KEYS, width: .fixed(wide), height: .fixed((layout_rows(a.keymap) * key_height(a)).to_u16()), background: p.bg)
+        }
+    }
+    v.col(width: .Fill, height: .Hug, padding: inset) { mut v =>
+        if roomy { gap(mut v) }
+        controls(a, mut v, p, plan, width)
     }
 }

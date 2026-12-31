@@ -13,6 +13,8 @@ enum Chore {
     Command { job: Job }
     Prefs { prefs: Prefs }
     Folder
+    Disks
+    BootLogo
 }
 
 /// What the reader thread can be asked for.
@@ -57,10 +59,11 @@ priv fn open_folder(p: Paths) needs { std.sys.Fs, std.sys.Process } {
 }
 
 /// Runs a `venator` command in the terminal, where it can ask for a password.
-priv fn hand_over(cli: str, args: Vec<str>, root: bool) needs { std.sys.Process, std.sys.ProcSys } {
+/// True if it worked.
+priv fn hand_over(cli: str, args: Vec<str>, root: bool) -> bool needs { std.sys.Process, std.sys.ProcSys } {
     // Ctrl-C is for the command. `env` undoes that for the command itself.
     let before = std.sys.ProcSys.signal(std.os.SIGINT, std.sys.SIG_IGN)
-    let script = "trap : INT; echo; echo 'This changes the system, so it needs your password.'; \"$$@\"; echo; printf 'Press Enter to go back to Venator. '; read -r _"
+    let script = "trap : INT; echo; echo 'This changes the system, so it needs your password.'; \"$$@\"; done=$$?; echo; printf 'Press Enter to go back to Venator. '; read -r _; exit $$done"
     let argv: Vec<std.bytes.Bytes> = []
     let words: Vec<str> = ["env", "--default-signal=INT", "sh", "-c", script, "sh"]
     if root { words.push("sudo") }
@@ -68,12 +71,12 @@ priv fn hand_over(cli: str, args: Vec<str>, root: bool) needs { std.sys.Process,
     for part in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
     for part in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
-    // The next reading shows whether it worked.
-    match try std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options) {
-        .Ok(_) => (),
-        .Err(_) => (),
+    let worked = match try std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options) {
+        .Ok(exit) => exit is .Code { code: 0 },
+        .Err(_) => false,
     }
     let _ = std.sys.ProcSys.signal(std.os.SIGINT, before)
+    worked
 }
 
 /// Reads the hardware every second, the power mode every two, and reports
@@ -163,6 +166,14 @@ pub fn run(p: Paths) -> u8
                     },
                     .Ok(.Prefs { prefs }) => keep_prefs(p, prefs),
                     .Ok(.Folder) => open_folder(p),
+                    .Ok(.Disks) => {
+                        let _ = inbox.try_send(Event.Disks { list: read_disks() })
+                        let _ = waker.wake()
+                    },
+                    .Ok(.BootLogo) => {
+                        let _ = inbox.try_send(Event.BootLogo { picture: read_boot_logo(p) })
+                        let _ = waker.wake()
+                    },
                     .Err(_) => break,
                 }
             }
@@ -214,6 +225,10 @@ priv fn interface(
     let ws = h.size()
     if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
     app.resize(rt.cols, rt.rows)
+    app.aspect = cell_aspect(ws)
+    app.mono = terminal.caps_from_env().color == .Mono
+    app.coarse = terminal.caps_from_env().color != .Truecolor
+    app.touch(h.now())
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let status: u8 = 0
@@ -231,6 +246,7 @@ priv fn interface(
         let now = h.now()
         if app.spin(now) { rt.mark_dirty() }
         if rt.is_dirty() && now >= next_frame {
+            dress(app, mut rt)
             let _ = rt.render_with_canvas(now, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
             settle_focus(app, mut rt, mut seen)
             if !rt.flush(mut h) {
@@ -248,6 +264,7 @@ priv fn interface(
         }
         if app.cols != rt.cols || app.rows != rt.rows {
             app.resize(rt.cols, rt.rows)
+            app.aspect = cell_aspect(h.size())
             rt.mark_dirty()
         }
 
@@ -268,6 +285,7 @@ priv fn interface(
         events.clear()
         rt.step_bytes(b"", at, mut events)
         h.sync_input_deadline(rt.keys.deadline)
+        if !events.is_empty() { app.touch(at) }
         let stale = false
         for ev in events {
             // Several inputs can arrive together. Each has to see the screen
@@ -297,11 +315,13 @@ priv fn interface(
                 .Run { job } => { let _ = chores.try_send(Chore.Command { job: job.clone() }) },
                 .SavePrefs => { let _ = chores.try_send(Chore.Prefs { prefs: app.prefs.clone() }) },
                 .ListScenes => { let _ = ask.try_send(.Scenes) },
+                .ReadDisks => { let _ = chores.try_send(Chore.Disks) },
+                .ReadBootLogo => { let _ = chores.try_send(Chore.BootLogo) },
                 .OpenFolder => { let _ = chores.try_send(Chore.Folder) },
                 .Foreground { args, root } => {
                     let _ = terminal.Host.close(move h)
-                    hand_over(cli, args, root)
-                    let _ = inbox.try_send(Event.Finished { done: Done { args: args.clone(), error: .None, out: "" } })
+                    let worked = hand_over(cli, args, root)
+                    let _ = inbox.try_send(Event.Finished { done: Done { args: args.clone(), error: .None, out: if worked { "ok" } else { "" } } })
                     let _ = ask.try_send(.Hardware)
                     // Nothing of the old screen is left, so start over.
                     h = tui.open_host(config)

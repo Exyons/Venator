@@ -17,6 +17,7 @@ Optional module-level attributes (all have defaults):
 | `NAME`         | filename | human-readable name shown by `--list`  |
 | `DESCRIPTION`  | `""`    | one-line description                    |
 | `FPS`          | `30`    | tick rate; the CLI calls `render` this many times per second |
+| `PREVIEW`      | the `(r, g, b)` values in the file | colours of its picture in the interface, e.g. `[(255, 0, 0), (0, 0, 255)]`; written out, since the interface doesn't run the file |
 
 Arguments to `render`:
 

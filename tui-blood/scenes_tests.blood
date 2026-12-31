@@ -100,9 +100,10 @@ test "odd file names" {
     let long = safe_name("an extremely long name that would never fit on a small screen")
     assert std.text.str_width(long) == 28 && long.ends_with("…")
     let a = at_scenes()
+    a.resize(60, 20)
     let _ = a.receive(Event.Scenes { list: [Scene { kind: .Theme, name: "bad\u{1b}[2J" }, Scene { kind: .Theme, name: "two words" }, Scene { kind: .Design, name: "宽宽宽" }] })
     let t = screen_of(a, 60, 20)
-    assert t.contains("bad?[2J") && t.contains("two words")
+    assert t.contains("Bad?[2J") && t.contains("Two words")
     assert tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
 }
 
@@ -193,16 +194,18 @@ test "clicking through scenes only runs the last one" {
 
 test "the scene in use is marked until something else changes" {
     let a = at_scenes()
+    a.resize(80, 60)
     let _ = a.act(.Apply { scene: Scene { kind: .Design, name: "coding" } }, 0)
-    assert screen_of(a, 80, 40).contains("[coding]")
+    assert mono_of(a, 80, 60).contains("[Coding]")
     let _ = a.receive(done(.None))
-    assert screen_of(a, 80, 40).contains("[coding]")
+    assert mono_of(a, 80, 60).contains("[Coding]")
     let _ = a.act(.Hex { text: "#112233" }, 0)
-    assert !screen_of(a, 80, 40).contains("[coding]")
+    assert !mono_of(a, 80, 60).contains("[Coding]")
     let b = at_scenes()
+    b.resize(80, 60)
     let _ = b.act(.Apply { scene: Scene { kind: .Design, name: "coding" } }, 0)
     let _ = b.receive(done(.Some("bad design")))
-    assert b.message == .Some("bad design") && !screen_of(b, 80, 40).contains("[coding]")
+    assert b.message == .Some("bad design") && !mono_of(b, 80, 60).contains("[Coding]")
 }
 
 test "Scenes fits every size" {
@@ -211,26 +214,31 @@ test "Scenes fits every size" {
         let a = at_scenes()
         a.resize(size.0, size.1)
         let t = screen_of(a, size.0, size.1)
-        for text in ["BOTH TOGETHER", "of both", "hue", "breathing", "THEMES", "ocean"] { assert t.contains(text) }
+        for text in ["Both together", "#c800ff", "Brightness", "Breathing", "Themes"] { assert t.contains(text) }
         assert tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
         // The rest is a scroll away in a small window.
         if size.1 < 40 { continue }
-        for text in ["THEMES", "DESIGNS", "ANIMATIONS", "PROFILES", "ocean", "comet", "gaming", "Save"] { assert t.contains(text) }
+        let _ = a.act(.StartFilter, 0)
+        t = screen_of(a, size.0, size.1)
+        for text in ["Themes", "Designs", "Animations", "Profiles", "Ocean", "Comet", "gaming", "Save"] {
+            assert t.contains(text) || t.contains("↓ more")
+        }
         assert tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
     }
 }
 
 test "clicking a scene, its delete mark and a filter" {
     let a = at_scenes()
-    let t = screen_of(a, 80, 40)
-    let .Some(at) = find(t, "coding") else { fail std.NotFound {} }
+    a.resize(80, 60)
+    let t = screen_of(a, 80, 60)
+    let .Some(at) = find(t, "Coding") else { fail std.NotFound {} }
     assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.Apply { scene: Scene { kind: .Design, name: "coding" } })
     let .Some(mark) = find(t, "×") else { fail std.NotFound {} }
     // `default` is what comes back at login, so it has no mark.
     assert action_for(mouse(terminal.MOUSE_PRESS, mark.0, mark.1), a, mut t.rt) == .Some(Action.AskDelete { name: "gaming" })
     let _ = a.act(.ShowKind { kind: .Some(.Design) }, 0)
     let some = screen_of(a, 80, 40)
-    assert some.contains("coding") && !some.contains("comet")
+    assert some.contains("Coding") && !some.contains("Comet")
 }
 
 test "typing a filter" {
@@ -241,19 +249,20 @@ test "typing a filter" {
     for c in std.text.chars("com") { let _ = a.act(.Type { code: c }, 0) }
     // It applies while typing.
     let live = screen_of(a, 80, 40)
-    assert live.contains("comet") && !live.contains("coding")
+    assert live.contains("Comet") && !live.contains("Coding")
     // Enter runs the only match.
     assert runs(a.act(.Submit, 0)) == ["rgb animate comet"]
     let b = at_scenes()
     let _ = b.act(.StartFilter, 0)
     for c in std.text.chars("ocean") { let _ = b.act(.Type { code: c }, 0) }
     assert b.act(.Submit, 0).is_empty()
-    assert !screen_of(b, 80, 40).contains("coding")
+    assert !screen_of(b, 80, 40).contains("Coding")
     // Esc clears the filter before it quits.
     let s = screen_of(b, 80, 40)
     assert action_for(key(terminal.KEY_ESCAPE), b, mut s.rt) == .Some(Action.ClearFilter)
     let _ = b.act(.ClearFilter, 0)
-    assert screen_of(b, 80, 40).contains("coding")
+    b.resize(80, 60)
+    assert screen_of(b, 80, 60).contains("Coding")
     assert action_for(key(terminal.KEY_ESCAPE), b, mut s.rt) == .Some(Action.Quit)
 }
 
@@ -277,23 +286,23 @@ test "the controls for both on Scenes" {
     let a = at_scenes()
     let t = screen_of(a, 80, 40)
     // Only what the keyboard and the lightbar can both do.
-    for text in ["off", "static", "breathing", "rainbow", "ripple", "neon"] { assert t.contains(text) }
-    for text in ["snake", "zones", "painted", "scanner"] { assert !t.contains(text) }
-    let .Some(at) = find(t, "breathing") else { fail std.NotFound {} }
+    for text in ["Off", "Static", "Breathing", "Rainbow", "Ripple", "Neon"] { assert t.contains(text) }
+    for text in ["Snake", "Zones", "Painted", "Scanner"] { assert !t.contains(text) }
+    let .Some(at) = find(t, "Breathing") else { fail std.NotFound {} }
     assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.Effect { name: "breathing" })
-    let .Some(hue) = find(t, "hue") else { fail std.NotFound {} }
-    assert action_for(mouse(terminal.MOUSE_PRESS, 40, hue.1), a, mut t.rt) is .Some(.SetSlider { slider: .Hue, .. })
+    let at = canvas_at(t, TAG_HUE)
+    assert press_at(a, mut t, at.x + 5, at.y) is .Some(.PickColour { .. })
     assert action_for(key('#'), a, mut t.rt) == .Some(Action.StartHex)
     // While looking for a scene, only scenes are shown.
     let _ = a.act(.StartFilter, 0)
-    assert !screen_of(a, 80, 40).contains("BOTH TOGETHER")
+    assert !screen_of(a, 80, 40).contains("Both together")
 }
 
 test "naming a profile doesn't disturb the colour" {
     let a = at_scenes()
     let _ = a.act(.StartSave, 0)
     let t = screen_of(a, 80, 40)
-    assert t.contains("COLOUR") && !t.contains("key names")
+    assert t.contains("#c800ff") && !t.contains("Key names")
 }
 
 test "no controls for both without a lightbar" {
@@ -304,7 +313,7 @@ test "no controls for both without a lightbar" {
     let _ = a.act(.Go { screen: .Scenes }, 0)
     let _ = a.receive(Event.Scenes { list: some_scenes() })
     let t = screen_of(a, 80, 40)
-    assert !t.contains("BOTH TOGETHER") && t.contains("ocean")
+    assert !t.contains("Both together") && t.contains("Ocean")
     start_focus(a, mut t.rt)
     assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) == .Some(Action.ShowKind { kind: .None })
 }

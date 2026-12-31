@@ -9,6 +9,7 @@ import random
 NAME = "fire"
 DESCRIPTION = "Campfire flicker; red/orange/yellow palette"
 FPS = 30
+PREVIEW = [(90, 8, 0), (255, 80, 0), (255, 200, 0), (255, 80, 0)]
 
 _state = []
 

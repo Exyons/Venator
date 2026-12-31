@@ -61,9 +61,9 @@ test "a click on every battery setting" {
     let a = at_screen(machine(), .Battery, 80, 40)
     let t = screen_of(a, 80, 40)
     assert click_on(mut t, a, "Charge to 100%") == .Some(set(.Limit, 0))
-    assert click_on(mut t, a, "until 10%") == .Some(set(.UsbCharging, 10))
-    assert click_on(mut t, a, "Start it") == .Some(set(.Calibration, 1))
-    assert t.contains("[Stop at 80%]") && t.contains("[until 20%]")
+    assert click_on(mut t, a, "Until 10%") == .Some(set(.UsbCharging, 10))
+    assert click_on(mut t, a, "Start calibration") == .Some(set(.Calibration, 1))
+    assert mono_of(a, 80, 40).contains("[Stop at 80%]") && mono_of(a, 80, 40).contains("[Until 20%]")
 }
 
 test "battery health" {
@@ -86,7 +86,7 @@ test "missing battery features hidden" {
     let a = at_screen(s, .Battery, 80, 40)
     let t = screen_of(a, 80, 40)
     assert t.contains("50%")
-    for text in ["LIMIT", "USB", "CALIBRATION", "Health"] { assert !t.contains(text) }
+    for text in ["limit", "USB", "Calibration", "Health"] { assert !t.contains(text) }
     // Enter has nothing to change.
     start_focus(a, mut t.rt)
     let hit = action_for(key(terminal.KEY_ENTER), a, mut t.rt)
@@ -106,12 +106,12 @@ test "Battery and System fit every size" {
             for screen in [Screen.Battery, Screen.System] {
                 let a = at_screen(s, screen, size.0, size.1)
                 let t = screen_of(a, size.0, size.1)
-                let first = if screen == .Battery { ["LGC", "Charge", "LIMIT", "Stop at 80%"] } else { ["THEME", "KEYBOARD LIGHT", "OVERDRIVE", "30 s"] }
+                let first = if screen == .Battery { ["LGC", "80%", "Charge limit", "Stop at 80%"] } else { ["Theme", "Keyboard light", "overdrive", "30 s"] }
                 for text in first {
                     if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
                     assert t.contains(text)
                 }
-                if size.1 >= 40 { assert t.contains(if screen == .Battery { "CALIBRATION" } else { "VERSIONS" }) }
+                if size.1 >= 40 { assert t.contains(if screen == .Battery { "Calibration" } else { "Versions" }) }
                 let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
                 for i in issues { std.sys.Stdio.eprintln(i.message) }
                 assert issues.is_empty()
@@ -155,12 +155,12 @@ test "Charging without any current isn't charging" {
 
 test "holding at the limit is explained" {
     let s = machine()
-    assert screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("Holding at the 80% limit, not charging")
+    assert screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("holding at the 80% limit, not charging")
     // Not when the limit is off, or the battery is still below it.
     s.battery.limit = .Some(false)
     let off = screen_of(at_screen(s, .Battery, 80, 40), 80, 40)
-    assert off.contains("Not charging") && !off.contains("Holding")
+    assert off.contains("not charging") && !off.contains("holding")
     s.battery.limit = .Some(true)
     s.battery.percent = .Some(60)
-    assert !screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("Holding")
+    assert !screen_of(at_screen(s, .Battery, 80, 40), 80, 40).contains("holding")
 }

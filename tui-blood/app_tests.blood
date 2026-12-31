@@ -39,6 +39,8 @@ priv fn kind_of(e: Effect) -> str {
         .LiveLightbar { .. } => "bar",
         .Run { .. } => "run",
         .SavePrefs => "prefs",
+        .ReadDisks => "disks",
+        .ReadBootLogo => "boot-logo",
         .ListScenes => "scenes",
         .OpenFolder => "folder",
         .Foreground { .. } => "foreground",

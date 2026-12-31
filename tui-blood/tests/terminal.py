@@ -6,6 +6,7 @@
     python3 tests/terminal.py [path to venator-tui]
 """
 import fcntl
+import json
 import os
 import pathlib
 import pty
@@ -75,6 +76,13 @@ def fake_machine(root):
     put("sys/class/venator/usb0/off_charging", "20\n")
     put("sys/class/venator/gaming0/lcd_overdrive", "0\n")
     (root / "sys/firmware/dmi/entries/172-0").mkdir(parents=True)
+    # The logo of the last start: a ring on black, as a BMP.
+    w, h = 800, 450
+    head = b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + w * h * 3, 0, 0, 54, 40, w, h, 1, 24, 0, 0, 0, 0, 0, 0)
+    ring = lambda x, y: 110 ** 2 < (x - w // 2) ** 2 + (y - h // 2) ** 2 < 190 ** 2
+    dots = b"".join(b"\x28\xd2\xff" if ring(x, y) else b"\0\0\0" for y in range(h) for x in range(w))
+    (root / "sys/firmware/acpi/bgrt").mkdir(parents=True)
+    (root / "sys/firmware/acpi/bgrt/image").write_bytes(head + dots)
     manager = "sys/fs/cgroup/system.slice/power-profiles-daemon.service"
     (root / manager).mkdir(parents=True)
     for folder in ("config/profiles", "units"):
@@ -84,6 +92,13 @@ def fake_machine(root):
     # Found before the real one, which must never run here.
     put("bin/sudo", f'#!/bin/sh\necho "sudo $*" >> "{root}/log"\nexec "$@"\n')
     (root / "bin/sudo").chmod(0o755)
+    put("objects.json", json.dumps(objects()))
+    put("attributes.json", json.dumps(attributes()))
+    put("attributes2.json", json.dumps(attributes(2)))
+    put("bin/busctl", f'#!/bin/sh\ncase "$*" in *drives/games*SmartGetAttributes*) cat "{root}/attributes2.json";; *SmartGetAttributes*) cat "{root}/attributes.json";; *) cat "{root}/objects.json";; esac\n')
+    put("bin/df", '#!/bin/sh\necho "1B-blocks Used Mounted on"; echo "682929246208 483679731712 /"; echo "2000000000000 900000000000 /games"\n')
+    for name in ("busctl", "df"):
+        (root / "bin" / name).chmod(0o755)
     put("venator", '#!/bin/sh\n'
         f'echo "$*" >> "{root}/log"\n'
         # Asks on the terminal itself, as sudo does.
@@ -105,6 +120,38 @@ def fake_machine(root):
         'exit 0\n')
     (root / "venator").chmod(0o755)
     put("log", "")
+
+
+def objects():
+    """What udisks2 says about a machine with an encrypted SSD and another one."""
+    def props(**values):
+        return {name: {"type": kind, "data": data} for name, (kind, data) in values.items()}
+    udisks = "org.freedesktop.UDisks2."
+    return {"type": "a{oa{sa{sv}}}", "data": [{
+        "/u/drives/games": {
+            udisks + "Drive": props(Model=("s", "GAMES SSD 2TB"), Size=("t", 2000398934016), Optical=("b", False),
+                                    Removable=("b", False), RotationRate=("i", 0)),
+            udisks + "NVMe.Controller": props(SmartUpdated=("t", 1798725976), SmartCriticalWarning=("as", []),
+                                              SmartPowerOnHours=("t", 812), SmartTemperature=("q", 312))},
+        "/u/block_devices/q1": {
+            udisks + "Block": props(Drive=("o", "/u/drives/games"), CryptoBackingDevice=("o", "/")),
+            udisks + "Filesystem": props(MountPoints=("aay", [[47, 103, 97, 109, 101, 115, 0]]))},
+        "/u/drives/fast": {
+            udisks + "Drive": props(Model=("s", "FAST SSD 1TB"), Size=("t", 1024209543168), Optical=("b", False),
+                                    Removable=("b", False), RotationRate=("i", 0)),
+            udisks + "NVMe.Controller": props(SmartUpdated=("t", 1798725976), SmartCriticalWarning=("as", []),
+                                              SmartPowerOnHours=("t", 7138), SmartTemperature=("q", 318))},
+        "/u/block_devices/dm1": {
+            udisks + "Block": props(Drive=("o", "/"), CryptoBackingDevice=("o", "/u/block_devices/p2")),
+            udisks + "Filesystem": props(MountPoints=("aay", [[47, 0]]))},
+        "/u/block_devices/p2": {udisks + "Block": props(Drive=("o", "/u/drives/fast"), CryptoBackingDevice=("o", "/"))}}]}
+
+
+def attributes(used=9):
+    values = {"avail_spare": 100, "spare_thresh": 10, "percent_used": used, "total_data_read": 240106985984000,
+              "total_data_written": 90620515840000, "power_cycles": 15248, "unsafe_shutdowns": 10175,
+              "media_errors": 0, "wctemp": 354}
+    return {"type": "a{sv}", "data": [{name: {"type": "t", "data": n} for name, n in values.items()}]}
 
 
 class Tui:
@@ -175,8 +222,8 @@ def restored(data):
         data.rfind(b"\x1b[?1003l") >= data.rfind(b"\x1b[?1003h")
 
 
-def slider_row(tui, word=b"hue"):
-    """The screen row the hue slider was drawn on, counted from 1."""
+def row_of(tui, word):
+    """The screen row a word was first drawn on, counted from 1."""
     row = 1
     for m in re.finditer(rb"\x1b\[(\d*)(?:;\d*)?H|(\n)|(" + word + rb")|\x1b\[[0-9;?<>=:]*[a-zA-Z]", tui.out):
         if m.group(3):
@@ -190,6 +237,11 @@ def slider_row(tui, word=b"hue"):
     return 0
 
 
+def field_row(tui):
+    """The last row of the colour field, where colours are at full strength."""
+    return row_of(tui, b"#c800ff") - 2
+
+
 def started(program, root):
     tui = Tui(program, root)
     tui.read(2, until=b"System")
@@ -198,17 +250,19 @@ def started(program, root):
 
 
 def idle(program, root):
+    """On battery nothing moves by itself."""
+    (root / "sys/class/power_supply/AC/online").write_text("0\n")
     tui = Tui(program, root)
-    tui.read(2, until=b"System")
+    tui.read(2, until=b"Mode")
     took = (time.monotonic() - tui.start) * 1000
-    check("first frame", b"POWER" in tui.out and took < 100, f"{took:.0f} ms")
+    check("first frame", b"Mode" in tui.out and took < 100, f"{took:.0f} ms")
     tui.read(1)
     before = tui.cpu()
     drawn = tui.read(5)
     used = (tui.cpu() - before) / 5 * 100
     check("idle CPU", used < 1, f"{used:.2f}%, {len(drawn)} bytes drawn")
     slowest = 0
-    for key in b"234561234":
+    for key in b"2345671234":
         t = time.monotonic()
         tui.send(bytes([key]))
         tui.read(1, until=b"\x1b[")
@@ -225,11 +279,11 @@ def drag(program, root):
     colour = root / "sys/class/venator/keyboard0/color"
     log = root / "log"
     tui = started(program, root)
-    row = slider_row(tui)
+    row = field_row(tui)
     before, t = tui.cpu(), time.monotonic()
     tui.send(f"\x1b[<0;20;{row}M".encode())
     for i in range(600):
-        tui.send(f"\x1b[<32;{20 + i % 60};{row}M".encode())
+        tui.send(f"\x1b[<32;{4 + i % 45};{row}M".encode())
         tui.read(0.003)
     used = (tui.cpu() - before) / (time.monotonic() - t) * 100
     live = colour.read_text()
@@ -251,11 +305,11 @@ def outside(program, root):
     venator = root / "sys/class/venator"
     tui = started(program, root)
     (root / "sys/firmware/acpi/platform_profile").write_text("performance\n")
-    check("outside change appears", "[Turbo]" in plain(tui.read(2.5, until=b"[Turbo]")))
+    check("outside change appears", "Turbo" in plain(tui.read(2.5, until=b"Turbo")))
     venator.rename(root / "gone")
     check("driver unloaded", "modprobe" in plain(tui.read(1.5, until=b"modprobe")))
     (root / "gone").rename(venator)
-    check("driver back", "brightness" in plain(tui.read(1.5, until=b"brightness")))
+    check("driver back", "Brightness" in plain(tui.read(1.5, until=b"Brightness")))
     tui.send(b"q")
     tui.finish()
 
@@ -263,7 +317,7 @@ def outside(program, root):
 def ending(program, root):
     log = root / "log"
     tui = started(program, root)
-    tui.send(f"\x1b[<0;40;{slider_row(tui)}Mq".encode())
+    tui.send(f"\x1b[<0;40;{field_row(tui)}Mq".encode())
     status = tui.finish()
     check("quit while dragging still saves", status == 0 and len(log.read_text().splitlines()) == 1, repr(log.read_text()))
     tui = started(program, root)
@@ -277,7 +331,7 @@ def stuck(program, root):
     cli = root / "venator"
     cli.write_text("#!/bin/sh\nexec sleep 15\n")
     tui = started(program, root)
-    tui.send(f"\x1b[<0;40;{slider_row(tui)}M\x1b[<0;40;{slider_row(tui)}m".encode())
+    tui.send(f"\x1b[<0;40;{field_row(tui)}M\x1b[<0;40;{field_row(tui)}m".encode())
     tui.read(0.3)
     t = time.monotonic()
     tui.send(b"q")
@@ -297,19 +351,18 @@ def stuck(program, root):
 
 
 def zones(program, root):
-    """Clicking a block and moving a slider changes only that zone."""
+    """Clicking a zone and then a colour changes only that zone."""
     bar = root / "sys/class/venator/lightbar0"
     (bar / "zone_colors").write_text("ff0000 ff0000 ff0000\n")
     tui = started(program, root)
-    blocks, hue = slider_row(tui, b"middle"), slider_row(tui)
+    blocks, hue = row_of(tui, b"Middle"), field_row(tui)
 
     def click(x, y):
         tui.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
         tui.read(0.5)
 
-    # The ends of the slider's thirds are pure green and blue.
     seen = []
-    for block, spot in ((55, 40), (90, 66)):
+    for block, spot in ((33, 19), (41, 33)):
         click(block, blocks)
         click(spot, hue)
         seen.append((bar / "zone_colors").read_text().split())
@@ -330,8 +383,8 @@ def scenes(program, root):
     tui = started(program, root)
     t = time.monotonic()
     tui.send(b"3")
-    shown = plain(tui.read(1, until=b"wasd_pulse"))
-    check("scenes listed", "cyber-mauve" in shown and "wasd_pulse" in shown, f"{(time.monotonic() - t) * 1000:.0f} ms")
+    shown = plain(tui.read(1, until=b"Cyber mauve"))
+    check("scenes listed", "Cyber mauve" in shown and "Both together" in shown, f"{(time.monotonic() - t) * 1000:.0f} ms")
     tui.send(b"/comet\r")
     tui.read(0.4)
     check("finding and applying a scene", last() == "rgb animate comet", last())
@@ -355,7 +408,7 @@ def password(program, root):
     def stop_managers():
         tui.send(b"4")
         tui.read(0.5)
-        row = slider_row(tui, b"Stop it")
+        row = row_of(tui, b"Only Venator")
         tui.out = b""
         tui.send(f"\x1b[<0;4;{row}M\x1b[<0;4;{row}m".encode())
         tui.read(2, until=b"password: ")
@@ -366,7 +419,7 @@ def password(program, root):
     tui.read(1, until=b"Press Enter")
     check("Ctrl-C stops the command only", "got" not in log.read_text() and b"Press Enter" in tui.out)
     tui.send(b"\n")
-    check("and comes back", b"POWER" in tui.read(2, until=b"System"))
+    check("and comes back", b"Mode" in tui.read(2, until=b"System"))
     tui.read(0.3)
     tui.send(b"1")
     tui.read(0.3)
@@ -376,8 +429,8 @@ def password(program, root):
     check("the password reaches the command", log.read_text().splitlines()[-1] == "got secret")
     tui.out = b""
     tui.send(b"\n")
-    tui.read(2, until=b"Allow it again")
-    check("the result shows", "stopped by Venator" in plain(tui.out))
+    tui.read(2, until=b"stopped")
+    check("the result shows", "stopped" in plain(tui.out))
     tui.send(b"\x03")
     check("Ctrl-C still quits after that", tui.finish() == 0 and restored(tui.out))
 
@@ -392,12 +445,15 @@ def both(program, root):
         tui.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
         tui.read(0.6)
 
-    turbo = slider_row(tui, b"Turbo")
-    # Lights has the same words, so only look at what Scenes draws.
+    turbo = row_of(tui, b"Turbo")
+    # Lights has the same words and may only be moved for Scenes, so come from
+    # a screen that has none of them.
+    tui.send(b"5")
+    tui.read(0.3)
     tui.out = b""
     tui.send(b"3")
     tui.read(0.5)
-    click(32, slider_row(tui, b"breathing"))
+    click(88, row_of(tui, b"Breathing"))
     saves = log.read_text().splitlines()
     check("both are saved", len(saves) == 2 and saves[0].startswith("rgb effect breathing --color #c800ff")
           and saves[1].startswith("lightbar set --mode breathing --color c800ff"), repr(saves))
@@ -415,7 +471,7 @@ def switches(program, root):
     tui = started(program, root)
 
     def click(x, word):
-        row = slider_row(tui, word)
+        row = row_of(tui, word)
         tui.out = b""
         tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m".encode())
         tui.read(0.6)
@@ -423,12 +479,18 @@ def switches(program, root):
     tui.out = b""
     tui.send(b"5")
     tui.read(0.5)
-    click(20, b"Charge to")
+    click(60, b"Charge to")
     check("charge limit", log.read_text().splitlines() == ["battery limit off"], repr(log.read_text()))
     tui.out = b""
     tui.send(b"6")
     tui.read(0.6)
-    check("versions", "command 1.0 (kernel module 1.0)" in plain(tui.out))
+    shown = plain(tui.out)
+    check("disk health", all(word in shown for word in ("FAST SSD", "91%", "7138 hours", "484 of 683 GB",
+                                                  "GAMES SSD", "98%", "812 hours", "900 GB of 2.0 TB")))
+    tui.out = b""
+    tui.send(b"7")
+    tui.read(0.6)
+    check("versions", "1.0 (kernel module 1.0)" in plain(tui.out))
     click(6, b"Choose an")
     log.write_text("")
     tui.send(b"/tmp/bad.png\r")
@@ -445,14 +507,20 @@ def switches(program, root):
     check("a good logo is installed with sudo", log.read_text().splitlines() == [
         "boot-logo check /tmp/my logo.png", f"sudo {root}/venator boot-logo set /tmp/my logo.png",
         "boot-logo set /tmp/my logo.png"], repr(log.read_text()))
-    check("back on System", "BOOT LOGO" in plain(tui.out[tui.out.rfind(b"Press Enter"):]))
+    check("says what the next start shows", "Next start: new logo" in plain(tui.out[tui.out.rfind(b"Press Enter"):]))
+    check("back on System", "Boot logo" in plain(tui.out[tui.out.rfind(b"Press Enter"):]))
     tui.send(b"q")
     check("quit after the logo", tui.finish() == 0)
 
 
 def fans(program, root):
-    """The fans turn on Power, cheaply, and nothing moves anywhere else."""
+    """Effects move on Lights and fans on Power, cheaply, and nothing on Battery."""
     tui = started(program, root)
+    before = tui.cpu()
+    drawn = tui.read(4)
+    used = (tui.cpu() - before) / 4 * 100
+    check("effects move", len(drawn) > 2000, f"{len(drawn) / 4 / 1024:.1f} kB/s")
+    check("CPU with effects", used < 4, f"{used:.1f}%")
     tui.send(b"4")
     tui.read(0.5)
     before = tui.cpu()

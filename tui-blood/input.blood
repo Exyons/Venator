@@ -4,7 +4,7 @@ namespace venator_tui
 
 /// Where the canvas with this tag is, if it is on screen.
 priv fn canvas_of(rt: tui.Runtime<Action>, tag: u32) -> Option<ui.tokens.Area> {
-    for slot in rt.view.decl.canvases { if slot.tag == tag { return rt.node_rect_at(slot.node) } }
+    for slot in rt.view.decl.canvases { if bare(slot.tag) == tag { return rt.node_rect_at(slot.node) } }
     .None
 }
 
@@ -12,7 +12,7 @@ priv fn canvas_of(rt: tui.Runtime<Action>, tag: u32) -> Option<ui.tokens.Area> {
 priv fn canvas_under(rt: tui.Runtime<Action>, col: u32, row: u32) -> Option<(u32, u16, u16)> {
     if col > 65_535 || row > 65_535 { return .None }
     let .Some(hit) = rt.hit_node_at(col.to_u16(), row.to_u16()) else { return .None }
-    for slot in rt.view.decl.canvases { if slot.node == hit.node { return .Some((slot.tag, hit.local_x, hit.local_y)) } }
+    for slot in rt.view.decl.canvases { if slot.node == hit.node { return .Some((bare(slot.tag), hit.local_x, hit.local_y)) } }
     .None
 }
 
@@ -20,6 +20,13 @@ priv fn canvas_under(rt: tui.Runtime<Action>, col: u32, row: u32) -> Option<(u32
 priv fn along(area: ui.tokens.Area, col: u32) -> f32 {
     if area.w < 2 || col <= area.x.to_u32() { return 0.0 }
     clamp01((col - area.x.to_u32()).to_f32() / (area.w - 1).to_f32())
+}
+
+/// The colour at a place in the field, also when the mouse has left it.
+priv fn colour_at(area: ui.tokens.Area, col: u32, row: u32) -> Action {
+    let down: f32 = 1.0
+    if row <= area.y.to_u32() { down = 0.0 } else if area.h > 1 { down = clamp01((row - area.y.to_u32()).to_f32() / (area.h - 1).to_f32()) }
+    .PickColour { hue: along(area, col), strength: down }
 }
 
 priv fn key_under(a: App, rt: tui.Runtime<Action>, x: u16, y: u16) -> Option<u64> {
@@ -35,7 +42,7 @@ priv fn mouse_action(kind: u8, col: u32, row: u32, a: App, rt: tui.Runtime<Actio
     if kind == terminal.MOUSE_DRAG {
         if a.drag is .Some(s) {
             let .Some(area) = canvas_of(rt, tag_of(s)) else { return .None }
-            return .Some(.SetSlider { slider: s, at: along(area, col) })
+            return .Some(if s == .Hue { colour_at(area, col, row) } else { .SetSlider { slider: s, at: along(area, col) } })
         }
         if a.key_drag is .Some(add) {
             let .Some(under) = canvas_under(rt, col, row) else { return .None }
@@ -52,8 +59,28 @@ priv fn mouse_action(kind: u8, col: u32, row: u32, a: App, rt: tui.Runtime<Actio
         let .Some(cell) = key_under(a, rt, under.1, under.2) else { return .None }
         return .Some(.ToggleKey { cell })
     }
-    let .Some(s) = slider_of(under.0) else { return .None }
     let .Some(area) = canvas_of(rt, under.0) else { return .None }
+    if under.0 == TAG_PICTURE {
+        let .Some(target) = picture_target(a, under.1.to_u64(), under.2.to_u64(), area.w.to_u64(), area.h.to_u64()) else { return .None }
+        return .Some(.PickTarget { target })
+    }
+    if under.0 == TAG_HUE { return .Some(colour_at(area, col, row)) }
+    if under.0 >= TAG_SCENE {
+        let list = a.shown()
+        let i = (under.0 - TAG_SCENE).to_u64()
+        return if i < list.len() { .Some(.Apply { scene: list[i].clone() }) } else { .None }
+    }
+    if under.0 == TAG_BOOT { return .Some(.StartImage) }
+    if under.0 >= TAG_THEME && under.0 < TAG_DISK {
+        let i = (under.0 - TAG_THEME).to_u64()
+        return if i < THEMES.len() { .Some(.Theme { kind: THEMES[i].0 }) } else { .None }
+    }
+    if under.0 >= TAG_TILE {
+        let list = a.effects()
+        let i = (under.0 - TAG_TILE).to_u64()
+        return if i < list.len() { .Some(.Effect { name: list[i].clone() }) } else { .None }
+    }
+    let .Some(s) = slider_of(under.0) else { return .None }
     .Some(.SetSlider { slider: s, at: along(area, col) })
 }
 
@@ -101,7 +128,7 @@ priv fn move_focus(back: bool, a: App, mut rt: tui.Runtime<Action>) -> Option<Ac
 }
 
 priv fn focused_slider(rt: tui.Runtime<Action>) -> Option<Slider> {
-    for slot in rt.view.decl.canvases { if slot.id == rt.focus.current { return slider_of(slot.tag) } }
+    for slot in rt.view.decl.canvases { if slot.id == rt.focus.current { return slider_of(bare(slot.tag)) } }
     .None
 }
 
@@ -134,6 +161,10 @@ pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
         let _ = focus_action(Action.Theme { kind: a.prefs.theme }, mut rt)
         return
     }
+    if a.screen == .Disk {
+        let _ = focus_action(Action.Go { screen: .Disk }, mut rt)
+        return
+    }
     if a.screen == .Battery {
         for what in [Setting.Limit, Setting.UsbCharging] {
             if a.setting(what) is .Some(value) { if focus_action(Action.Set { what, value }, mut rt) { return } }
@@ -142,7 +173,7 @@ pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
         return
     }
     for slot in rt.view.decl.canvases {
-        if slot.tag == TAG_HUE {
+        if bare(slot.tag) == TAG_HUE {
             let id = slot.id
             let _ = rt.focus.set(rt.view.decl, id)
             rt.mark_dirty()
@@ -217,7 +248,10 @@ priv fn key_action(code: u32, mods: u8, a: App, mut rt: tui.Runtime<Action>) -> 
     if code == terminal.KEY_PAGE_UP { return scroll_by(-10, a, rt) }
     if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
         let by: i32 = if code == terminal.KEY_LEFT { -1 } else { 1 }
-        if focused_slider(rt) is .Some(s) { return .Some(.Adjust { slider: s, by }) }
+        if focused_slider(rt) is .Some(s) {
+            let strength = s == .Hue && (mods & terminal.MOD_SHIFT) != 0
+            return .Some(.Adjust { slider: if strength { .Saturation } else { s }, by })
+        }
         return move_focus(by < 0, a, mut rt)
     }
     let scenes = a.screen == .Scenes
@@ -229,7 +263,8 @@ priv fn key_action(code: u32, mods: u8, a: App, mut rt: tui.Runtime<Action>) -> 
         '3' => .Some(.Go { screen: .Scenes }),
         '4' => .Some(.Go { screen: .Power }),
         '5' => .Some(.Go { screen: .Battery }),
-        '6' => .Some(.Go { screen: .System }),
+        '6' => .Some(.Go { screen: .Disk }),
+        '7' => .Some(.Go { screen: .System }),
         'q' => .Some(.Quit),
         't' => .Some(.CycleTheme),
         '?' => .Some(.Help),

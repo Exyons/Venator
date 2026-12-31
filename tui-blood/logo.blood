@@ -22,8 +22,7 @@ priv fn lit(x: u64, y: u64) -> bool {
     line[x..x + 1] == "#"
 }
 
-pub fn paint_logo(accent: Option<Rgb>, area: ui.tokens.Area, mut g: terminal.Grid) {
-    let bg = if accent.is_some() { ink(BACKGROUND) } else { terminal.Color.Default }
+pub fn paint_logo(accent: Option<Rgb>, bg: terminal.Color, area: ui.tokens.Area, mut g: terminal.Grid) {
     for row in 0..std.num.min(area.h, LOGO_HEIGHT).to_u64() {
         for x in 0..std.num.min(area.w, LOGO_WIDTH).to_u64() {
             let (up, down) = (lit(x, row * 2), lit(x, row * 2 + 1))

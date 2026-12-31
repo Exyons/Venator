@@ -1,76 +1,124 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The Power screen: automatic modes, other power managers, fans and
-// temperatures. The mode for right now is in the header.
+// The Power screen: fans, temperatures, automatic modes and other power
+// managers. The mode for right now is at the bottom of every screen.
 namespace venator_tui
-
-const BAR: u64 = 30
-const VALUE_WIDTH: u16 = 10
 
 /// The colour of a temperature: amber from 80°, red from 90°.
 pub fn heat(t: i32, p: Palette) -> ui.tokens.PackedColor { if t >= 90 { p.error } else if t >= 80 { p.warn } else { p.fg } }
 
-priv fn heading(mut v: tui.View<Action>, p: Palette, text: str) { v.text(text, foreground: p.accent, background: p.bg, bold: true) }
+/// The same for a bar, where cooler parts are blue.
+priv fn bar_heat(t: i32, p: Palette) -> ui.tokens.PackedColor {
+    if t >= 80 || p.bg.is_default() { return heat(t, p) }
+    let warm = std.num.max(0, t - 35).to_u32() * 256 / 45
+    mix(Rgb { r: 79, g: 182, b: 255 }, Rgb { r: 214, g: 200, b: 178 }, warm).packed()
+}
 
-/// A name, a value and a bar.
-priv fn meter(mut v: tui.View<Action>, p: Palette, name: str, value: str, filled: u64, ink: ui.tokens.PackedColor) {
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        v.text(name, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH + 2))
-        v.text(value, foreground: ink, background: p.bg, width: .fixed(VALUE_WIDTH))
-        let on = ""
-        let off = ""
-        for i in 0..BAR { if i < filled { on.push("━") } else { off.push("━") } }
-        v.rich { mut v =>
-            v.span(on, foreground: ink, background: p.bg)
-            v.span(off, foreground: p.line, background: p.bg)
-        }
+priv fn heading(mut v: tui.View<Action>, p: Palette, text: str) { v.text(text, foreground: p.fg, background: p.bg, bold: true) }
+
+/// One line about a mode, for somebody who sees it for the first time.
+pub fn about_mode(raw: str) -> str {
+    match raw {
+        "low-power" => "Longest battery life, lowest speed.",
+        "quiet" => "Quiet fans, a little slower.",
+        "balanced" => "For everyday use.",
+        "balanced-performance" => "More speed for games, louder.",
+        "performance" => "Highest speed, loudest fans.",
+        _ => "",
     }
 }
 
-priv fn choices(a: App, mut v: tui.View<Action>, p: Palette, name: str, battery: bool, width: u16) {
+priv fn mode_chips(a: App, battery: bool) -> Vec<Chip> {
     let now = a.policy(battery)
     let chips: Vec<Chip> = []
     for raw in a.hw.profiles {
         if power_name(raw) is .Some(word) {
-            let key = if battery { "battery-$raw" } else { "charger-$raw" }
-            chips.push(Chip { key: move key, label: word.clone(), on: raw == now, action: .Policy { battery, name: raw.clone() }
-                dim: battery && !a.advanced && !battery_safe(raw) })
+            let dim = battery && !a.advanced && !battery_safe(raw)
+            chips.push(Chip { key: if battery { "battery-$raw" } else { "charger-$raw" }, label: word.clone(), on: raw == now, action: .Policy { battery, name: raw.clone() }, dim, tint: mode_ink(raw, a.prefs.theme) })
         }
     }
-    chip_group(mut v, p, name, chips, width)
+    chips
 }
 
-priv fn automatic(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
-    heading(mut v, p, "AUTOMATIC MODE")
+priv fn advanced_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        wide_choice(mut v, p, Chip { key: "advanced", label: "Advanced", on: a.advanced, action: .ToggleAdvanced }, "Advanced", 10)
+        v.text(if a.advanced { "allows every mode on battery" } else { "allows the faster modes on battery" }, foreground: p.muted, background: p.bg)
+    }
+}
+
+/// The modes below each other, each with what it is for.
+priv fn mode_list(a: App, mut v: tui.View<Action>, p: Palette, battery: bool, width: u16) {
+    heading(mut v, p, if battery { "On battery" } else { "On charger" })
+    gap(mut v)
+    for c in mode_chips(a, battery) {
+        let text = c.label.clone()
+        for _ in std.text.str_width(text)..14 { text.push(" ") }
+        if c.dim && !c.on { text.push("Locked. Advanced unlocks it.") } else if c.action is .Policy { name, .. } { text.push(about_mode(name)) }
+        v.row(width: .Fill, height: .fixed(1)) { mut v => wide_choice(mut v, p, c, text, width) }
+    }
+}
+
+/// The modes beside each other, with a line about the chosen one.
+priv fn mode_track(a: App, mut v: tui.View<Action>, p: Palette, battery: bool, width: u16) {
+    let now = a.policy(battery)
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        heading(mut v, p, if battery { "On battery" } else { "On charger" })
+        v.text(if a.hw.profiles.contains(now) { about_mode(now) } else { "" }, foreground: p.muted, background: p.bg)
+    }
+    segments(mut v, p, mode_chips(a, battery), width)
+}
+
+priv fn automatic(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
     if a.hw.profiles.is_empty() {
         v.text("This kernel offers no power modes.", foreground: p.muted, background: p.bg)
         return
     }
-    choices(a, mut v, p, "ON CHARGER", false, width)
-    choices(a, mut v, p, "ON BATTERY", true, width)
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        label(mut v, p, "")
-        chip(mut v, p, Chip { key: "advanced", label: "Advanced", on: a.advanced, action: .ToggleAdvanced })
-        v.text(" Performance and Turbo on battery", foreground: p.muted, background: p.bg)
+    if roomy {
+        section(mut v, p, "Automatic mode", "switches when you plug the charger in or out")
+        gap(mut v)
     }
-}
-
-priv fn managers(a: App, mut v: tui.View<Action>, p: Palette) {
-    heading(mut v, p, "OTHER POWER TOOLS")
-    if a.hw.managers.is_empty() {
-        v.text("There is nothing else changing the power mode.", foreground: p.muted, background: p.bg, width: .Fill)
+    if roomy && width >= TWO_COLUMNS {
+        halves(mut v, width, 1, { mut v, w: u16 => mode_list(a, mut v, p, false, w) }, { mut v, w: u16 =>
+            mode_list(a, mut v, p, true, w)
+            gap(mut v)
+            advanced_row(a, mut v, p)
+        })
         return
     }
-    let running = false
-    let blocked = false
-    for m in a.hw.managers {
-        if m.1 { running = true } else { blocked = true }
-        v.text(if m.1 { "${m.0} is running and can undo your choice" } else { "${m.0} is stopped by Venator" }
-            foreground: if m.1 { p.warn } else { p.muted }, background: p.bg, width: .Fill)
-    }
+    mode_track(a, mut v, p, false, width)
+    if roomy { gap(mut v) }
+    mode_track(a, mut v, p, true, width)
+    if roomy { gap(mut v) }
+    advanced_row(a, mut v, p)
+}
+
+/// The names of the other power managers that are running, or are stopped.
+priv fn manager_names(a: App, running: bool) -> str {
+    let names: Vec<str> = []
+    for m in a.hw.managers { if m.1 == running { names.push(m.0.clone()) } }
+    std.text.join(names, " and ")
+}
+
+/// Other programs that change the power mode too, as a choice: only Venator, or
+/// both. Nothing if there are none.
+priv fn managers(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    if a.hw.managers.is_empty() { return }
+    gap(mut v)
+    if roomy { gap(mut v) }
+    let running = a.managed_by(true)
+    let names = manager_names(a, running)
+    let many = a.hw.managers.len() > 1
+    let state = if running { if width < 74 { "another can undo yours" } else { "$names can undo your choice" } } else { "$names is stopped" }
+    section(mut v, p, "Who sets the power mode", if roomy { "changing this asks for your password" } else { state })
+    inner_gap(mut v, roomy)
+    segments(mut v, p, [
+        Chip { key: "managers-stop", label: if running { "Only Venator…" } else { "Only Venator" }, on: !running, action: .Managers { stop: true } }
+        Chip { key: "managers-allow", label: "Also ${if many { "other programs" } else { a.hw.managers[0].0.clone() }}${if running { "" } else { "…" }}", on: running, action: .Managers { stop: false } }
+    ], width)
+    if !roomy { return }
     v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
-        if running { chip(mut v, p, Chip { key: "managers-stop", label: "Stop it…", on: false, action: .Managers { stop: true } }) }
-        if blocked { chip(mut v, p, Chip { key: "managers-allow", label: "Allow it again…", on: false, action: .Managers { stop: false } }) }
-        v.text("asks for your password", foreground: p.muted, background: p.bg)
+        v.text("●", foreground: if running { p.warn } else { p.ok }, background: p.bg)
+        v.text(if running { "$names is running and can undo what you choose here." } else { "$names is stopped, so your choices stay as they are." }, foreground: p.muted, background: p.bg)
     }
 }
 
@@ -78,7 +126,16 @@ priv fn fan_name(i: u64) -> str {
     match i {
         0 => "CPU",
         1 => "GPU",
-        _ => "fan ${i + 1}",
+        _ => "Fan ${i + 1}",
+    }
+}
+
+/// The temperature shown beside a fan.
+priv fn fan_sensor(i: u64) -> str {
+    match i {
+        0 => "cpu",
+        1 => "gpu",
+        _ => "",
     }
 }
 
@@ -93,52 +150,118 @@ priv fn sensor_name(key: str) -> str {
     }
 }
 
-priv fn readings(a: App, mut v: tui.View<Action>, p: Palette) {
-    if !a.hw.fans.is_empty() {
-        heading(mut v, p, "FANS")
-        // Two beside each other.
-        for first in 0..a.hw.fans.len() {
-            if first % 2 == 1 { continue }
-            v.row(width: .Fill, height: .fixed(FAN_ROWS)) { mut v =>
-                for i in first..std.num.min(first + 2, a.hw.fans.len()) {
-                    v.canvas("fan-$i", tag: TAG_FAN + i.to_u32(), width: .fixed(FAN_COLS), height: .fixed(FAN_ROWS), background: p.bg)
-                    v.col(width: .fixed(14), height: .Hug, padding: tui.Insets.xy(1, 2)) { mut v =>
-                        v.text(fan_name(i), foreground: p.muted, background: p.bg)
-                        v.text("${a.hw.fans[i]} rpm", foreground: p.fg, background: p.bg, bold: true)
+/// The name of a fan and the temperature it is for.
+priv fn fan_label(a: App, i: u64, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Hug, height: .fixed(1), gap: 1) { mut v =>
+        v.text(fan_name(i), foreground: p.fg, background: p.bg, bold: true)
+        for t in a.hw.temps { if t.0 == fan_sensor(i) { v.text("${t.1}°", foreground: bar_heat(t.1, p), background: p.bg, bold: true) } }
+    }
+}
+
+/// The fans, two beside each other, in the middle of the window. What they do
+/// is written below them, or between them if there is little room.
+priv fn fan_rows(a: App, mut v: tui.View<Action>, p: Palette, width: u16, rows: u16) {
+    let small = rows <= FAN_ROWS
+    // Too far apart they wouldn't look like one pair.
+    let half = std.num.min(width, 92) / 2
+    for first in 0..a.hw.fans.len() {
+        if first % 2 == 1 { continue }
+        v.row(width: .Fill, height: .Hug, justify: .Center) { mut v =>
+            for i in first..std.num.min(first + 2, a.hw.fans.len()) {
+                if small {
+                    v.row(width: .fixed(half), height: .fixed(rows), gap: 2, justify: .Center) { mut v =>
+                        v.canvas("fan-$i", tag: TAG_FAN + i.to_u32(), width: .fixed(fan_columns(rows, a.aspect)), height: .fixed(rows), background: p.bg)
+                        v.col(width: .fixed(9), height: .Hug, padding: tui.Insets.y(2)) { mut v =>
+                            fan_label(a, i, mut v, p)
+                            v.text("${a.hw.fans[i]} rpm", foreground: p.muted, background: p.bg)
+                        }
+                    }
+                } else {
+                    v.col(width: .fixed(half), height: .Hug, align: .Center) { mut v =>
+                        v.canvas("fan-$i", tag: TAG_FAN + i.to_u32(), width: .fixed(fan_columns(rows, a.aspect)), height: .fixed(rows), background: p.bg)
+                        gap(mut v)
+                        fan_label(a, i, mut v, p)
+                        v.text("${a.hw.fans[i]} rpm", foreground: p.muted, background: p.bg)
                     }
                 }
             }
         }
-        v.spacer(.fixed(1), .fixed(1))
     }
-    if !a.hw.temps.is_empty() {
-        heading(mut v, p, "TEMPERATURES")
-        for t in a.hw.temps {
-            let part = std.num.max(0, std.num.min(100, t.1)).to_u64()
-            meter(mut v, p, sensor_name(t.0), "${t.1}°", part * BAR / 100, heat(t.1, p))
+}
+
+/// The temperatures that aren't beside a fan.
+priv fn other_temps(a: App) -> Vec<(str, i32)> {
+    let out: Vec<(str, i32)> = []
+    for t in a.hw.temps {
+        let shown = false
+        for i in 0..a.hw.fans.len() { if t.0 == fan_sensor(i) { shown = true } }
+        if !shown { out.push((t.0.clone(), t.1)) }
+    }
+    out
+}
+
+priv fn temp_bar(mut v: tui.View<Action>, p: Palette, name: str, t: i32, width: u16) {
+    let track = (width - LABEL_WIDTH - 6).to_u64()
+    let filled = std.num.max(0, std.num.min(100, t)).to_u64() * track / 100
+    let on = ""
+    let off = ""
+    for i in 0..track { if i < filled { on.push("█") } else { off.push("█") } }
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        v.text(name, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH))
+        v.rich { mut v =>
+            v.span(on, foreground: bar_heat(t, p), background: p.bg)
+            v.span(off, foreground: p.line, background: p.bg)
         }
+        v.text("$t°", foreground: heat(t, p), background: p.bg, width: .Fill, align: .End)
+    }
+}
+
+priv fn temps(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+    let list = other_temps(a)
+    if list.is_empty() { return }
+    if roomy && v.color_depth() != .Mono {
+        let per: u64 = if width >= TWO_COLUMNS { 2 } else { 1 }
+        let each = if per == 2 { (width - COLUMN_GAP) / 2 } else { width }
+        for line in 0..lines_for(list.len(), per) {
+            gap(mut v)
+            v.row(width: .Fill, height: .fixed(1), gap: COLUMN_GAP.to_u8()) { mut v =>
+                for i in line * per..std.num.min(list.len(), line * per + per) {
+                    // The last one has the row to itself.
+                    let w = if per == 2 && list.len() % 2 == 1 && i + 1 == list.len() { width } else { each }
+                    v.col(width: .fixed(w), height: .fixed(1)) { mut v => temp_bar(mut v, p, sensor_name(list[i].0), list[i].1, w) }
+                }
+            }
+        }
+        return
+    }
+    let line: Vec<(str, i32)> = []
+    let used: u64 = 0
+    for i in 0..list.len() {
+        let name = sensor_name(list[i].0)
+        used += std.text.str_width(name) + 7
+        line.push((move name, list[i].1))
+        let next: u64 = if i + 1 < list.len() { std.text.str_width(sensor_name(list[i + 1].0)) + 7 } else { 0 }
+        if next > 0 && used + next <= width.to_u64() + 3 { continue }
+        v.rich { mut v =>
+            for t in line {
+                v.span("${t.0} ", foreground: p.muted, background: p.bg)
+                v.span("${t.1}°   ", foreground: heat(t.1, p), background: p.bg)
+            }
+        }
+        line = []
+        used = 0
     }
 }
 
 pub fn power(a: App, mut v: tui.View<Action>, p: Palette) {
     let width = content_width(a)
-    if a.cols < 110 {
-        v.col(width: .fixed(width), height: .Hug) { mut v =>
-            automatic(a, mut v, p, width)
-            v.spacer(.fixed(1), .fixed(1))
-            managers(a, mut v, p)
-            v.spacer(.fixed(1), .fixed(1))
-            readings(a, mut v, p)
-        }
-        return
-    }
-    let left: u16 = width - 56
-    v.row(width: .fixed(width), height: .Hug, gap: 2) { mut v =>
-        v.col(width: .fixed(left), height: .Hug) { mut v =>
-            automatic(a, mut v, p, left)
-            v.spacer(.fixed(1), .fixed(1))
-            managers(a, mut v, p)
-        }
-        v.col(width: .Fill, height: .Hug) { mut v => readings(a, mut v, p) }
+    let roomy = body_rows(a) >= 28
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        if !a.hw.fans.is_empty() { fan_rows(a, mut v, p, width, if body_rows(a) >= 34 { FAN_ROWS_LARGE } else if roomy { 8 } else { FAN_ROWS }) }
+        temps(a, mut v, p, width, roomy)
+        if !a.hw.fans.is_empty() || !a.hw.temps.is_empty() { gap(mut v) }
+        if roomy { gap(mut v) }
+        automatic(a, mut v, p, width, roomy)
+        managers(a, mut v, p, width, roomy)
     }
 }

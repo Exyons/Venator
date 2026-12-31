@@ -6,6 +6,7 @@ import math
 NAME = "plasma"
 DESCRIPTION = "Smooth sinusoidal plasma in purple/red"
 FPS = 30
+PREVIEW = [(153, 30, 217), (204, 15, 108), (255, 0, 0), (204, 15, 108)]
 
 W1, W2, W3 = 8.0, 4.0, 6.0       # spatial frequencies
 S1, S2, S3 = 2.0, 1.5, 0.30      # temporal speeds

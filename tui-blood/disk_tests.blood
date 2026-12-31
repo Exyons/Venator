@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Disk screen, and reading what udisks2 says.
+namespace venator_tui
+
+/// What `busctl` prints for a machine with an encrypted NVMe SSD, an old hard
+/// disk, a USB stick and an empty card reader.
+const OBJECTS: str = "{\"type\":\"a{oa{sa{sv}}}\",\"data\":[{\"/org/freedesktop/UDisks2/Manager\":{\"org.freedesktop.UDisks2.Manager\":{\"Version\":{\"type\":\"s\",\"data\":\"2.11\"}}},\"/u/drives/fast\":{\"org.freedesktop.UDisks2.Drive\":{\"Model\":{\"type\":\"s\",\"data\":\"FAST  SSD 1TB \"},\"Serial\":{\"type\":\"s\",\"data\":\"SECRET1\"},\"Size\":{\"type\":\"t\",\"data\":1024209543168},\"Optical\":{\"type\":\"b\",\"data\":false},\"Removable\":{\"type\":\"b\",\"data\":false},\"RotationRate\":{\"type\":\"i\",\"data\":0}},\"org.freedesktop.UDisks2.NVMe.Controller\":{\"SmartUpdated\":{\"type\":\"t\",\"data\":1798725976},\"SmartCriticalWarning\":{\"type\":\"as\",\"data\":[]},\"SmartPowerOnHours\":{\"type\":\"t\",\"data\":7138},\"SmartTemperature\":{\"type\":\"q\",\"data\":318}}},\"/u/drives/old\":{\"org.freedesktop.UDisks2.Drive\":{\"Model\":{\"type\":\"s\",\"data\":\"OLD HDD\"},\"Size\":{\"type\":\"t\",\"data\":500107862016},\"Optical\":{\"type\":\"b\",\"data\":false},\"Removable\":{\"type\":\"b\",\"data\":false},\"RotationRate\":{\"type\":\"i\",\"data\":5400}},\"org.freedesktop.UDisks2.Drive.Ata\":{\"SmartUpdated\":{\"type\":\"t\",\"data\":1798725976},\"SmartFailing\":{\"type\":\"b\",\"data\":true},\"SmartPowerOnSeconds\":{\"type\":\"t\",\"data\":36000000},\"SmartTemperature\":{\"type\":\"d\",\"data\":311.15},\"SmartNumBadSectors\":{\"type\":\"x\",\"data\":12}}},\"/u/drives/stick\":{\"org.freedesktop.UDisks2.Drive\":{\"Model\":{\"type\":\"s\",\"data\":\"STICK\"},\"Size\":{\"type\":\"t\",\"data\":8000000000},\"Removable\":{\"type\":\"b\",\"data\":true}}},\"/u/drives/reader\":{\"org.freedesktop.UDisks2.Drive\":{\"Model\":{\"type\":\"s\",\"data\":\"READER\"},\"Size\":{\"type\":\"t\",\"data\":0},\"Removable\":{\"type\":\"b\",\"data\":false}}},\"/u/block_devices/p1\":{\"org.freedesktop.UDisks2.Block\":{\"Drive\":{\"type\":\"o\",\"data\":\"/u/drives/fast\"},\"CryptoBackingDevice\":{\"type\":\"o\",\"data\":\"/\"}},\"org.freedesktop.UDisks2.Filesystem\":{\"MountPoints\":{\"type\":\"aay\",\"data\":[[47,98,111,111,116,0]]}}},\"/u/block_devices/dm1\":{\"org.freedesktop.UDisks2.Block\":{\"Drive\":{\"type\":\"o\",\"data\":\"/\"},\"CryptoBackingDevice\":{\"type\":\"o\",\"data\":\"/u/block_devices/p2\"}},\"org.freedesktop.UDisks2.Filesystem\":{\"MountPoints\":{\"type\":\"aay\",\"data\":[[47,104,111,109,101,0],[47,0]]}}},\"/u/block_devices/p2\":{\"org.freedesktop.UDisks2.Block\":{\"Drive\":{\"type\":\"o\",\"data\":\"/u/drives/fast\"},\"CryptoBackingDevice\":{\"type\":\"o\",\"data\":\"/\"}}},\"/u/block_devices/p3\":{\"org.freedesktop.UDisks2.Block\":{\"Drive\":{\"type\":\"o\",\"data\":\"/u/drives/fast\"},\"CryptoBackingDevice\":{\"type\":\"o\",\"data\":\"/\"}},\"org.freedesktop.UDisks2.Filesystem\":{\"MountPoints\":{\"type\":\"aay\",\"data\":[]}}}}]}"
+
+const ATTRIBUTES: str = "{\"type\":\"a{sv}\",\"data\":[{\"avail_spare\":{\"type\":\"y\",\"data\":100},\"spare_thresh\":{\"type\":\"y\",\"data\":10},\"percent_used\":{\"type\":\"y\",\"data\":9},\"total_data_read\":{\"type\":\"t\",\"data\":240106985984000},\"total_data_written\":{\"type\":\"t\",\"data\":90620515840000},\"power_cycles\":{\"type\":\"t\",\"data\":15248},\"unsafe_shutdowns\":{\"type\":\"t\",\"data\":10175},\"media_errors\":{\"type\":\"t\",\"data\":0},\"wctemp\":{\"type\":\"q\",\"data\":354}}]}"
+
+const SPACES: str = "   1B-blocks         Used Mounted on\n682929246208 483679731712 /\n  1607450624    136318976 /boot\n  1000 10 /mnt/my disk\n"
+
+priv fn two_disks() -> Vec<Disk> {
+    let found = parse_disks(OBJECTS) ?? []
+    let list: Vec<Disk> = []
+    for f in found {
+        let d = f.disk.clone()
+        if f.nvme { let _ = try add_attributes(mut d, ATTRIBUTES) }
+        add_spaces(mut d, f.places, parse_spaces(SPACES))
+        list.push(move d)
+    }
+    list
+}
+
+priv fn at_disk(list: Vec<Disk>, cols: u16, rows: u16) -> App {
+    let a = at_screen(machine(), .Disk, cols, rows)
+    let _ = a.receive(.Disks { list: .Some(list.clone()) })
+    a
+}
+
+test "what udisks2 says about the disks" {
+    let list = two_disks()
+    assert list.len() == 2
+    let (ssd, old) = (list[0].clone(), list[1].clone())
+    assert ssd.name == "FAST SSD 1TB" && ssd.kind == "NVMe SSD" && ssd.size == 1024209543168
+    assert ssd.wear == .Some(9) && ssd.health() == .Some(91) && ssd.celsius == .Some(45) && ssd.hot == .Some(81)
+    assert ssd.hours == .Some(7138) && ssd.written == .Some(90620515840000) && ssd.read == .Some(240106985984000)
+    assert ssd.spare == .Some(100) && ssd.errors == .Some(0) && ssd.starts == .Some(15248) && ssd.unsafe_offs == .Some(10175)
+    // Through the encryption, and only one place for each file system.
+    assert ssd.spaces == [Space { place: "/", used: 483679731712, size: 682929246208 }, Space { place: "/boot", used: 136318976, size: 1607450624 }]
+    assert old.kind == "Hard disk" && old.health().is_none() && old.failing && old.hours == .Some(10000) && old.celsius == .Some(38) && old.errors == .Some(12)
+}
+
+test "damaged answers are no disks, not a crash" {
+    for text in ["", "{", "[]", "{\"data\":[]}", "{\"data\":[3]}", "{\"data\":[{\"/a\":3}]}"] { assert (parse_disks(text) ?? []).is_empty() }
+    let d = two_disks()[1].clone()
+    for text in ["", "{\"data\":[]}", "{\"data\":[{\"percent_used\":3}]}"] { let _ = try add_attributes(mut d, text) }
+    assert d.wear.is_none()
+    for text in ["", "x", "1 2", "a b c\n1 x /"] { assert parse_spaces(text).is_empty() }
+}
+
+test "a worn or failing disk says so" {
+    let d = two_disks()[0].clone()
+    assert d.verdict().0 == .Good && d.verdict().1.contains("Healthy")
+    d.wear = .Some(92)
+    assert d.verdict().0 == .Watch && d.verdict().1.contains("worn")
+    // Disks go on counting after their rated life.
+    d.wear = .Some(130)
+    assert d.health() == .Some(0) && d.verdict().0 == .Watch
+    d.wear = .Some(9)
+    d.errors = .Some(3)
+    assert d.verdict().0 == .Watch && d.verdict().1.contains("3")
+    d.failing = true
+    assert d.verdict().0 == .Bad && d.verdict().1.contains("Back up")
+    let plain = Disk { name: "x", kind: "SSD", size: 1 }
+    assert plain.verdict().0 == .Unknown
+}
+
+test "sizes in words" {
+    assert human(1024209543168) == "1.0 TB" && human(90620515840000) == "90.6 TB" && human(240106985984000) == "240 TB"
+    assert human(483679731712) == "484 GB" && human(1607450624) == "1.6 GB" && human(0) == "0 MB" && human(999_960_000) == "1.0 GB"
+}
+
+test "Disk fits every size" {
+    provide { std.sys.Host } {
+        for size in [(60u16, 20u16), (80, 24), (100, 34), (110, 45), (190, 47)] {
+            let a = at_disk([two_disks()[0].clone()], size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            for text in ["FAST SSD 1TB", "1.0 TB", "NVMe SSD", "Healthy", "91%", "45°", "90.6 TB", "240 TB", "7138 hours", "15248", "10175 unsafe shutdowns", "100%", "Errors", "484 of 683 GB"] {
+                if !t.contains(text) { std.sys.Stdio.eprintln("$text missing at ${size.0}x${size.1}:\n${t.text()}") }
+                assert t.contains(text)
+            }
+            // All of it is there without scrolling.
+            assert !t.contains("↓ more") && !t.contains("SECRET")
+            let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+            for i in issues { std.sys.Stdio.eprintln(i.message) }
+            assert issues.is_empty()
+            assert mono_of(a, size.0, size.1).contains("91%")
+        }
+        let both = screen_of(at_disk(two_disks(), 110, 60), 110, 60)
+        assert both.contains("OLD HDD") && both.contains("Back up") && both.contains("500 GB") && both.contains("Hard disk")
+    }
+}
+
+test "the disks are read when the screen opens and once a minute" {
+    let a = App.new(machine(), Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    let out = a.act(.Go { screen: .Disk }, 1000 * MS)
+    assert count(out, "disks") == 1 && screen_of(a, 80, 40).contains("Reading")
+    // Not again while the first answer is missing.
+    assert count(a.tick(62_000 * MS), "disks") == 0
+    let _ = a.receive(.Disks { list: .Some(two_disks()) })
+    assert a.deadline().is_some() && count(a.tick(63_000 * MS), "disks") == 0
+    assert count(a.tick(125_000 * MS), "disks") == 1
+    let _ = a.receive(.Disks { list: .Some(two_disks()) })
+    let _ = a.act(.Go { screen: .Battery }, 126_000 * MS)
+    assert a.deadline().is_none() && count(a.tick(900_000 * MS), "disks") == 0
+}
+
+test "without udisks2 or a disk it says why" {
+    let a = at_screen(machine(), .Disk, 60, 20)
+    let _ = a.receive(.Disks { list: .None })
+    let t = screen_of(a, 60, 20)
+    assert t.contains("udisks2") && !t.contains("Reading")
+    let _ = a.receive(.Disks { list: .Some([]) })
+    assert screen_of(a, 60, 20).contains("No disk")
+}
+
+test "Disk has its own key, and Enter there changes nothing" {
+    let a = ready()
+    let t = screen_of(a, 80, 40)
+    assert action_for(key('6'), a, mut t.rt) == .Some(Action.Go { screen: .Disk })
+    assert action_for(key('7'), a, mut t.rt) == .Some(Action.Go { screen: .System })
+    let b = at_disk(two_disks(), 80, 40)
+    let u = screen_of(b, 80, 40)
+    start_focus(b, mut u.rt)
+    assert action_for(key(terminal.KEY_ENTER), b, mut u.rt) == .Some(Action.Go { screen: .Disk })
+}
+
+test "the picture of a disk shows its health" {
+    for size in [(56u64, 6u64), (76, 8), (104, 14)] {
+        let lit: Vec<u64> = []
+        for health in [0u64, 50, 100] {
+            let n: u64 = 0
+            for y in 0..size.1 { for x in 0..size.0 { if disk_pixel(size.0, size.1, x, y, health) == .Some(charge_colour(health)) { n += 1 } } }
+            lit.push(n)
+        }
+        assert lit[0] == 0 && lit[1] > 0 && lit[2] > lit[1] + lit[1] / 2
+    }
+}
+
+/// Two SSDs, the second for games and nearly worn out.
+priv fn two_ssds() -> Vec<Disk> {
+    let first = two_disks()[0].clone()
+    let second = first.clone()
+    second.name = "GAMES SSD 2TB"
+    second.wear = .Some(94)
+    second.spaces = [Space { place: "/games", used: 900_000_000_000, size: 2_000_000_000_000 }]
+    [first, second]
+}
+
+test "two disks are both seen without scrolling" {
+    provide { std.sys.Host } {
+        for size in [(60u16, 20u16), (80, 24), (93, 45), (100, 34), (110, 36), (110, 45), (190, 47)] {
+            for old in [true, false] {
+                let list = if old { two_disks() } else { two_ssds() }
+                let t = screen_of(at_disk(list, size.0, size.1), size.0, size.1)
+                let words: Vec<str> = if old { ["FAST SSD 1TB", "Healthy", "OLD HDD", "failing", "Back up your files now.", "38°", "Bad sectors"] } else { ["FAST SSD 1TB", "Healthy", "GAMES SSD 2TB", "Nearly worn out", "plan to replace it.", "/games", "484 of 683 GB"] }
+                for text in words {
+                    if !t.contains(text) { std.sys.Stdio.eprintln("$text missing at ${size.0}x${size.1}:\n${t.text()}") }
+                    assert t.contains(text)
+                }
+                assert !t.contains("↓ more")
+                let issues = tui.lint_layout(t.rt.view.decl, t.rt.laid)
+                for i in issues { std.sys.Stdio.eprintln(i.message) }
+                assert issues.is_empty()
+            }
+        }
+    }
+}
+
+test "two disks have a picture each, beside each other if there is room" {
+    let t = screen_of(at_disk(two_disks(), 110, 45), 110, 45)
+    let (one, two) = (canvas_at(t, TAG_DISK), canvas_at(t, TAG_DISK + 1))
+    assert one.h >= 4 && two.h == one.h && one.y == two.y && two.x > one.x + one.w
+    let u = screen_of(at_disk(two_disks(), 93, 45), 93, 45)
+    let (above, below) = (canvas_at(u, TAG_DISK), canvas_at(u, TAG_DISK + 1))
+    assert above.h >= 3 && below.h >= 3 && below.y > above.y + above.h
+}
+
+test "many disks still work" {
+    let list = two_ssds()
+    for d in two_disks() { list.push(d.clone()) }
+    for size in [(60u16, 20u16), (110, 45)] {
+        let a = at_disk(list, size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        assert t.contains("FAST SSD 1TB") && tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
+    }
+    assert screen_of(at_disk(list, 110, 45), 110, 45).contains("OLD HDD")
+}
+
+test "the disk Linux is on comes first" {
+    let list = two_ssds()
+    let turned = system_first([list[1].clone(), list[0].clone()])
+    assert turned.len() == 2 && turned[0].name == "FAST SSD 1TB" && turned[1].name == "GAMES SSD 2TB"
+    assert system_first([]).is_empty()
+}
+
+test "a disk that isn't mounted says why its space is missing" {
+    let list = two_ssds()
+    list[1].spaces = []
+    for size in [(80u16, 24u16), (110, 45)] { assert screen_of(at_disk(list, size.0, size.1), size.0, size.1).contains("may not be mounted") }
+}
+
+test "a hard disk looks like one" {
+    let (w, h) = (50u64, 14u64)
+    for level in [Verdict.Good, .Bad] {
+        let lamp = verdict_rgb(level)
+        let n: u64 = 0
+        for y in 0..h { for x in 0..w { if platter_pixel(w, h, x, y, level) == .Some(lamp) { n += 1 } } }
+        assert n > 0
+    }
+    assert platter_pixel(w, h, 0, 0, .Good).is_none()
+    for a in 1..40 { for b in 1..16 { let _ = platter_pixel(a, b, a - 1, b - 1, .Unknown) } }
+}

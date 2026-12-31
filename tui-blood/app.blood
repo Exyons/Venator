@@ -4,7 +4,7 @@
 namespace venator_tui
 
 @derive(Copy, Eq)
-pub enum Screen { Lights, Keyboard, Scenes, Power, Battery, System }
+pub enum Screen { Lights, Keyboard, Scenes, Power, Battery, Disk, System }
 
 @derive(Eq)
 pub enum Target {
@@ -23,6 +23,8 @@ pub enum Action {
     Go { screen: Screen }
     /// `at` is 0 to 1.
     SetSlider { slider: Slider, at: f32 }
+    /// A place in the colour field, both 0 to 1.
+    PickColour { hue: f32, strength: f32 }
     Adjust { slider: Slider, by: i32 }
     /// The mouse button went up.
     Release
@@ -73,6 +75,8 @@ pub enum Effect {
     Run { job: Job }
     SavePrefs
     ListScenes
+    ReadDisks
+    ReadBootLogo
     /// The user's own designs, animations and profiles.
     OpenFolder
     /// A command that needs the terminal, to ask for a password. `root` runs
@@ -98,6 +102,9 @@ pub enum Event {
     Written { target: SaveTag, seq: u64, error: Option<str> }
     Finished { done: Done }
     Scenes { list: Vec<Scene> }
+    /// `.None` if nothing could tell.
+    Disks { list: Option<Vec<Disk>> }
+    BootLogo { picture: Option<Picture> }
 }
 
 @derive(Copy, Eq)
@@ -166,11 +173,38 @@ pub struct App {
     /// Of the `venator` command, once it is known.
     pub version: Option<str>
     priv version_asked: bool
+    /// The disks, once they have been read.
+    pub disks: Option<Vec<Disk>>
+    /// Nothing here can tell anything about them.
+    pub disks_missing: bool
+    priv disks_asked: bool
+    /// When to read them again.
+    priv disks_next: Option<u64>
+    /// What the firmware drew at the last start, if it kept it.
+    pub boot_picture: Option<Picture>
+    priv boot_asked: bool
+    /// Changed since then: true for an own logo, false for Acer's.
+    pub boot_next: Option<bool>
+    /// Of a running calibration: it was started here, at this charge, and it
+    /// has been seen draining.
+    priv cal_started: bool
+    priv cal_from: Option<u8>
+    priv cal_drained: bool
+    /// How much taller than wide a character cell is.
+    pub aspect: f32
     /// How far each fan has turned, in turns.
     pub turns: Vec<f32>
     /// When the fans were last moved, and when to move them again.
     priv turned_at: Option<u64>
     priv turn_next: u64
+    /// Seconds the moving effects have been running.
+    pub clock: f32
+    /// The last time somebody used the keyboard or mouse here.
+    priv touched: u64
+    /// The terminal has no colours.
+    pub mono: bool
+    /// It has too few colours for a soft glow.
+    pub coarse: bool
     /// The user's folder, for `~`.
     pub home: str
 }
@@ -193,7 +227,9 @@ pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
         stopping: false, kb_before: .None, power_wanted: .None
         ac_wanted: .None, battery_wanted: .None, advanced: !battery_safe(state.policy.battery)
         set_wanted: [], logo: .None, version: .None, version_asked: false, home: ""
-        turns: [], turned_at: .None, turn_next: 0
+        turns: [], turned_at: .None, turn_next: 0, clock: 0.0, touched: 0, mono: false, coarse: false
+        disks: .None, disks_missing: false, disks_asked: false, disks_next: .None, aspect: 2.0
+        boot_picture: .None, boot_asked: false, boot_next: .None, cal_started: false, cal_from: .None, cal_drained: false
     }
     a.fix_target()
     a.follow_colour()
@@ -217,6 +253,12 @@ const NEEDS_ADVANCED: str = "Too hard on the battery. To allow it, turn on Advan
 
 /// Whether a mode for right now is locked: on battery, without Advanced.
 pub fn App.locked(a: App, name: str) -> bool { a.hw.on_ac == .Some(false) && !a.advanced && !battery_safe(name) }
+
+/// Whether another power manager is running, or is stopped.
+pub fn App.managed_by(a: App, running: bool) -> bool {
+    for m in a.hw.managers { if m.1 == running { return true } }
+    false
+}
 
 /// The automatic mode to show for a power source.
 pub fn App.policy(a: App, battery: bool) -> str {
@@ -272,7 +314,14 @@ priv fn App.change_setting(mut a: App, what: Setting, value: u8) {
 priv fn App.setting_done(mut a: App, tag: SaveTag, worked: bool) {
     let .Some(what) = setting_of(tag) else { return }
     if a.queue.has(tag) { return }
-    if worked && a.setting(what) is .Some(value) { a.hw.keep_setting(what, value) }
+    if worked && a.setting(what) is .Some(value) {
+        a.hw.keep_setting(what, value)
+        if what == .Calibration && value != 0 {
+            a.cal_started = true
+            a.cal_from = a.hw.battery.percent
+            a.cal_drained = false
+        }
+    }
     a.set_wanted.retain { w => w.0 != what }
 }
 
@@ -311,20 +360,52 @@ priv fn App.set_timeout(mut a: App, seconds: u8, mut out: Vec<Effect>) {
 
 /// When `tick` has to run next.
 pub fn App.deadline(a: App) -> Option<u64> {
-    if a.turned_at.is_none() { return a.release_at }
-    .Some(if a.release_at is .Some(at) { std.num.min(at, a.turn_next) } else { a.turn_next })
+    let first: Option<u64> = .None
+    let turn: Option<u64> = if a.turned_at.is_some() { .Some(a.turn_next) } else { .None }
+    for wanted in [a.release_at, a.disks_next, turn] {
+        if wanted is .Some(at) { first = .Some(if first is .Some(sooner) { std.num.min(at, sooner) } else { at }) }
+    }
+    first
+}
+
+/// The disks change slowly.
+const DISKS_EVERY_NS: u64 = 60_000_000_000
+
+/// Asks for the disks, unless the last answer is still missing.
+priv fn App.ask_disks(mut a: App, now_ns: u64, mut out: Vec<Effect>) {
+    a.disks_next = .Some(now_ns + DISKS_EVERY_NS)
+    if a.disks_asked { return }
+    a.disks_asked = true
+    out.push(.ReadDisks)
 }
 
 const FRAME_NS: u64 = 50_000_000
 const FRAME_ON_BATTERY_NS: u64 = 66_000_000
 
-/// Moves the fans on the Power screen. True when they have to be drawn again.
+/// The effects are previews, so they need less.
+const EFFECT_FRAME_NS: u64 = 100_000_000
+/// They rest when nobody has touched anything for this long.
+const REST_NS: u64 = 30_000_000_000
+
+/// Somebody is here.
+pub fn App.touch(mut a: App, now_ns: u64) { a.touched = now_ns }
+
+/// Whether the effects on screen move: only on the charger, and while the
+/// program is being used.
+priv fn App.lively(a: App, now_ns: u64) -> bool {
+    let shown = (a.screen == .Lights && (a.kb.is_some() || a.bar.is_some())) || (a.screen == .Keyboard && a.kb.is_some()) || a.screen == .Scenes
+    shown && !a.mono && a.hw.on_ac != .Some(false) && now_ns < a.touched + REST_NS
+}
+
+/// Moves the fans on the Power screen, and the effects elsewhere. True when
+/// they have to be drawn again.
 /// Real fans turn too fast to follow, so these are slower: 4000 rpm is one
 /// turn a second.
 pub fn App.spin(mut a: App, now_ns: u64) -> bool {
     let moving = false
     for rpm in a.hw.fans { if rpm > 0 { moving = true } }
-    if a.screen != .Power || !moving {
+    let effects = a.lively(now_ns)
+    if !effects && (a.screen != .Power || !moving) {
         a.turned_at = .None
         return false
     }
@@ -333,6 +414,8 @@ pub fn App.spin(mut a: App, now_ns: u64) -> bool {
     if a.turned_at is .Some(before) {
         // Go on smoothly after the program was held up.
         let ms = std.num.min(100, (now_ns - before) / 1_000_000).to_f32()
+        // Every pattern repeats, so a jump once an hour goes unnoticed.
+        if effects { a.clock = std.f32.rem_euclid(a.clock + ms / 1000.0, 3600.0) }
         for i in 0..a.hw.fans.len() {
             // Any faster would look like turning backwards.
             let speed = std.num.min(5600, a.hw.fans[i]).to_f32() / 4000.0
@@ -340,7 +423,7 @@ pub fn App.spin(mut a: App, now_ns: u64) -> bool {
         }
     }
     a.turned_at = .Some(now_ns)
-    a.turn_next = now_ns + (if a.hw.on_ac == .Some(false) { FRAME_ON_BATTERY_NS } else { FRAME_NS })
+    a.turn_next = now_ns + (if effects { EFFECT_FRAME_NS } else if a.hw.on_ac == .Some(false) { FRAME_ON_BATTERY_NS } else { FRAME_NS })
     true
 }
 
@@ -809,6 +892,12 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
             }
             a.scroll = 0
             if screen == .Scenes { out.push(.ListScenes) }
+            a.disks_next = .None
+            if screen == .Disk { a.ask_disks(now_ns, mut out) }
+            if screen == .System && a.hw.boot_logo && !a.boot_asked {
+                a.boot_asked = true
+                out.push(.ReadBootLogo)
+            }
             if screen == .System && !a.version_asked {
                 a.version_asked = true
                 a.queue.add(Job { args: ["--version"], after_seq: 0, tag: .Version })
@@ -818,6 +907,14 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
             a.drag = .Some(slider)
             a.release_at = .None
             a.set_slider(slider, at, mut out)
+        },
+        .PickColour { hue, strength } => {
+            a.drag = .Some(.Hue)
+            a.release_at = .None
+            if !a.nothing_selected() {
+                a.hsv = Hsv { h: clamp01(hue) * 360.0, s: clamp01(strength), v: 1.0 }
+                a.paint_colour(mut out)
+            }
         },
         .Adjust { slider, by } => {
             let at = a.slider(slider).0 + step_of(a, slider) * by.to_f32()
@@ -906,7 +1003,8 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
         },
         .Policy { battery, name } => a.set_policy(battery, name),
         .ToggleAdvanced => a.advanced = !a.advanced,
-        .Managers { stop } => a.queue.add(Job { args: ["power", if stop { "--detach-ppd" } else { "--attach-ppd" }], after_seq: 0, tag: .Terminal }),
+        // Only if there is something to stop or to allow.
+        .Managers { stop } => if a.managed_by(stop) { a.queue.add(Job { args: ["power", if stop { "--detach-ppd" } else { "--attach-ppd" }], after_seq: 0, tag: .Terminal }) },
         .Type { code } => {
             if a.typing is .Some(t) {
                 let text = t.text.clone()
@@ -924,6 +1022,7 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
         .Submit => {
             if a.typing is .Some(t) {
                 let (field, text) = (t.field, t.text.clone())
+                if field == .Image && text.trim().is_empty() { return out }
                 a.typing = .None
                 match field {
                     .Hex => a.set_hex(text, mut out),
@@ -934,7 +1033,7 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
                         if found.len() == 1 && !a.filter.is_empty() { a.apply_scene(found[0], mut out) }
                     },
                     .Profile => a.save_profile(text, mut out),
-                    .Image => if !text.trim().is_empty() { a.check_logo(Logo { path: image_path(text, a.home), resize: false }) },
+                    .Image => a.check_logo(Logo { path: image_path(text, a.home), resize: false }),
                 }
             }
         },
@@ -1017,6 +1116,7 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
             // Keep what `Finished` already said until the file agrees.
             a.hw = state.clone()
             if a.follow_hardware() { changed = true }
+            a.watch_calibration()
         },
         .Written { target, seq, error } => {
             if target == .Keyboard { a.kb_written = std.num.max(a.kb_written, seq) }
@@ -1055,6 +1155,7 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
                 a.hw.profile = .Some(name.clone())
                 a.power_wanted = .None
             }
+            if done.args.len() >= 2 && done.args[0] == "boot-logo" && done.args[1] != "check" && done.out == "ok" { a.boot_next = .Some(done.args[1] == "set") }
             if done.args.len() >= 3 && done.args[0] == "profile" && done.args[1] != "load" {
                 out.push(.ListScenes)
                 let name = safe_name(done.args[done.args.len() - 1])
@@ -1065,6 +1166,16 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
             changed = !a.listed || list != a.scenes
             a.listed = true
             a.scenes = list.clone()
+        },
+        .Disks { list } => {
+            a.disks_asked = false
+            changed = a.disks != list || a.disks_missing != list.is_none()
+            a.disks = list.clone()
+            a.disks_missing = list.is_none()
+        },
+        .BootLogo { picture } => {
+            changed = true
+            a.boot_picture = picture.clone()
         },
     }
     a.pump(mut out)
@@ -1080,5 +1191,6 @@ pub fn App.tick(mut a: App, now_ns: u64) -> Vec<Effect> {
             a.pump(mut out)
         }
     }
+    if a.disks_next is .Some(at) { if now_ns >= at { a.ask_disks(now_ns, mut out) } }
     out
 }

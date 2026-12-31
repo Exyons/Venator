@@ -2,6 +2,7 @@
 namespace venator_tui
 
 priv fn show(mut t: tui.TestApp<Action>, a: App) {
+    dress(a, mut t.rt)
     let _ = t.rt.render_with_canvas(t.now_ns, { mut v => draw(a, mut v) }, { d, l, mut g => paint(a, d, l, mut g) })
 }
 
@@ -35,7 +36,7 @@ test "Lights fits every size" {
         let a = ready()
         a.resize(size.0, size.1)
         let t = screen_of(a, size.0, size.1)
-        for text in ["Eco", "Quiet", "Balanced", "Performance", "Turbo", "#c800ff", "hue", "Keyboard", "Lightbar", "middle", "breathing", "System"] {
+        for text in ["Eco", "Quiet", "Balanced", "Performance", "Turbo", "#c800ff", "Keyboard", "Lightbar", "Middle", "Breathing", "System"] {
             if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
             assert t.contains(text)
         }
@@ -75,15 +76,15 @@ test "only what the machine has" {
     let t = screen_of(a, 80, 40)
     assert !t.contains("Turbo") && !t.contains("Lightbar") && !t.contains("Both")
     // This driver has no speed or direction.
-    assert !t.contains("speed") && !t.contains("clockwise")
+    assert !t.contains("Speed") && !t.contains("lockwise")
 }
 
 test "speed and direction appear for a rainbow" {
     let a = ready()
-    assert !screen_of(a, 80, 40).contains("speed")
+    assert !screen_of(a, 80, 40).contains("Speed")
     let _ = a.act(.Effect { name: "rainbow" }, 0)
     let t = screen_of(a, 80, 40)
-    assert t.contains("speed") && t.contains("clockwise")
+    assert t.contains("Speed") && t.contains("Clockwise")
 }
 
 test "clicking Turbo" {
@@ -93,29 +94,29 @@ test "clicking Turbo" {
     assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.Power { name: "performance" })
 }
 
-test "dragging the hue slider, even past its end" {
+test "dragging a slider, even past its end" {
     let a = ready()
     let t = screen_of(a, 80, 40)
-    let .Some(at) = find(t, "hue") else { fail std.NotFound {} }
+    let .Some(at) = find(t, "Brightness") else { fail std.NotFound {} }
     let press = action_for(mouse(terminal.MOUSE_PRESS, 40, at.1), a, mut t.rt)
-    assert press is .Some(.SetSlider { slider: .Hue, .. })
+    assert press is .Some(.SetSlider { slider: .Brightness, .. })
     let _ = a.act(press ?? Action.Release, 0)
     // The mouse leaves the slider, but keeps moving it.
-    let far = action_for(mouse(terminal.MOUSE_DRAG, 79, at.1 + 5), a, mut t.rt)
-    assert far == .Some(Action.SetSlider { slider: .Hue, at: 1.0 })
+    let far = action_for(mouse(terminal.MOUSE_DRAG, 79, at.1 - 5), a, mut t.rt)
+    assert far == .Some(Action.SetSlider { slider: .Brightness, at: 1.0 })
     let left = action_for(mouse(terminal.MOUSE_DRAG, 0, at.1), a, mut t.rt)
-    assert left == .Some(Action.SetSlider { slider: .Hue, at: 0.0 })
+    assert left == .Some(Action.SetSlider { slider: .Brightness, at: 0.0 })
     assert action_for(mouse(terminal.MOUSE_RELEASE, 0, at.1), a, mut t.rt) == .Some(Action.Release)
 }
 
 test "a drag that arrives as terminal bytes" {
     let a = ready()
     let t = screen_of(a, 80, 40)
-    let .Some(at) = find(t, "saturation") else { fail std.NotFound {} }
+    let .Some(at) = find(t, "Brightness") else { fail std.NotFound {} }
     let bytes = "\u{1b}[<0;50;${at.1 + 1}M"
     let events = t.feed_bytes(bytes)
     assert events.len() == 1
-    assert action_for(events[0], a, mut t.rt) is .Some(.SetSlider { slider: .Saturation, .. })
+    assert action_for(events[0], a, mut t.rt) is .Some(.SetSlider { slider: .Brightness, .. })
 }
 
 test "wheel never changes values" {
@@ -165,7 +166,7 @@ priv fn cell_of(m: Keymap, name: str) -> u64 {
 test "the keyboard is only on its own screen" {
     let a = at_keyboard(80, 40)
     let t = screen_of(a, 80, 40)
-    for text in ["Esc", "F1", "Tab", " Q ", "Caps", "Shift", "Win", "Enter", "7", "hue", "whole keyboard"] { assert t.contains(text) }
+    for text in ["Esc", "F1", "Tab", " Q ", "Caps", "Shift", "Win", "Enter", "7", "Brightness", "Whole keyboard"] { assert t.contains(text) }
     let _ = a.act(.Go { screen: .Lights }, 0)
     let front = screen_of(a, 80, 40)
     assert !front.contains("Esc") && !front.contains("Caps")
@@ -230,21 +231,22 @@ test "keys with other names are still shown" {
 
 test "what is being changed is written out and marked" {
     let a = ready()
-    let t = screen_of(a, 80, 40)
-    assert t.contains("[Keyboard]") && t.contains("of the keyboard") && t.contains("▶ keyboard")
-    let _ = a.act(.PickTarget { target: Target.Zone { index: 1 } }, 0)
-    show(mut t, a)
-    assert t.contains("[Lightbar]") && t.contains("of the middle zone")
-    assert t.contains("▶ middle") && !t.contains("▶ left") && !t.contains("▶ right") && !t.contains("▶ keyboard")
-    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
-    show(mut t, a)
-    assert t.contains("of the whole lightbar")
-    assert t.contains("▶ left") && t.contains("▶ middle") && t.contains("▶ right")
-    assert !t.contains("Both")
+    for size in GLOW_SIZES {
+        a.resize(size.0, size.1)
+        for picked in [(Target.Keyboard, "Keyboard"), (Target.Lightbar, "Lightbar"), (Target.Zone { index: 0 }, "Left"), (Target.Zone { index: 1 }, "Middle"), (Target.Zone { index: 2 }, "Right")] {
+            let _ = a.act(.PickTarget { target: picked.0.clone() }, 0)
+            // On the picture, and filled among the choices.
+            let t = screen_of(a, size.0, size.1)
+            assert t.contains(if picked.1 == "Lightbar" { "▸ Whole lightbar" } else { "▸ ${picked.1}" }) && !t.contains("Both")
+            let words = mono_of(a, size.0, size.1)
+            for name in ["Keyboard", "Lightbar", "Left", "Middle", "Right"] { assert words.contains("[$name]") == (name == picked.1) }
+        }
+    }
 }
 
-test "a zone can be clicked anywhere on its block" {
+test "a zone can be clicked on its name and on the laptop" {
     let a = ready()
+    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
     let t = screen_of(a, 80, 40)
     let hits: Vec<u64> = [0, 0, 0]
     for y in 0..40 {
@@ -252,15 +254,15 @@ test "a zone can be clicked anywhere on its block" {
             if action_for(mouse(terminal.MOUSE_PRESS, x.to_u16(), y.to_u16()), a, mut t.rt) is .Some(.PickTarget { target: .Zone { index } }) { hits[index] += 1 }
         }
     }
-    for n in hits { assert n >= 18 }
+    for n in hits { assert n >= 20 }
 }
 
 test "the logo is there when there is room" {
     let a = ready()
-    assert screen_of(a, 80, 40).contains("▀")
-    a.resize(60, 20)
-    let small = screen_of(a, 60, 20)
-    assert small.contains("VENATOR") && !small.contains("▀")
+    assert canvas_at(screen_of(a, 80, 40), TAG_LOGO).w == LOGO_WIDTH
+    a.resize(80, 24)
+    let small = screen_of(a, 80, 24)
+    assert small.contains("VENATOR") && canvas_at(small, TAG_LOGO).w == 0
 }
 
 test "keyboard shortcuts" {
@@ -293,7 +295,8 @@ test "everything can be reached with the arrow keys" {
         show(mut t, a)
         if action_for(key(terminal.KEY_ENTER), a, mut t.rt).is_some() { pressed += 1 }
     }
-    assert adjusted >= 3
+    // The colours and the brightness.
+    assert adjusted >= 2
     assert pressed >= 10
 }
 
@@ -330,4 +333,29 @@ test "Enter right after opening doesn't change the power mode" {
     show(mut t, a)
     assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) == .None
     assert action_for(key(terminal.KEY_RIGHT), a, mut t.rt) == .Some(Action.Adjust { slider: .Hue, by: 1 })
+}
+
+test "the logo is in the middle" {
+    for size in [(80u16, 40u16), (110, 45), (111, 45), (190, 47)] {
+        let a = ready()
+        a.resize(size.0, size.1)
+        let at = canvas_at(screen_of(a, size.0, size.1), TAG_LOGO)
+        let right = size.0 - at.x - at.w
+        assert at.w == LOGO_WIDTH && std.num.max(at.x, right) - std.num.min(at.x, right) <= 1
+    }
+}
+
+test "every screen's name fits in every width" {
+    for cols in 60..200 {
+        let s = machine()
+        s.temps = [("cpu", 100), ("gpu", 100)]
+        s.fans = [10000, 10000]
+        let a = App.new(s, Prefs.defaults(), small_keymap())
+        a.resize(cols.to_u16(), 24)
+        let t = screen_of(a, cols.to_u16(), 24)
+        for item in SCREENS { assert t.contains(item.1) }
+        assert tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
+        if cols >= 80 { assert t.contains("100°") && t.contains(" ? ") }
+        if cols >= 124 { assert t.contains("10000 rpm") }
+    }
 }

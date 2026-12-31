@@ -109,6 +109,7 @@ test "Acer's logo comes back only after a yes" {
 
 test "stopping power managers isn't run as root" {
     let a = at_system()
+    a.hw.managers = [("tuned", true)]
     assert handed(a.act(.Managers { stop: true }, 0)) == [("power --detach-ppd", false)]
 }
 
@@ -157,7 +158,7 @@ test "versions are read once" {
     assert runs(a.act(.Go { screen: .System }, 0)) == ["--version"]
     let _ = a.receive(said("venator 1.0 (kernel module 1.0)\n"))
     let t = screen_of(a, 80, 40)
-    assert t.contains("command 1.0 (kernel module 1.0)") && t.contains("interface 1.1")
+    assert t.contains("Command") && t.contains("1.0 (kernel module 1.0)") && t.contains("Interface") && t.contains("1.1")
     let _ = a.act(.Go { screen: .Lights }, 0)
     assert a.act(.Go { screen: .System }, 0).is_empty()
     // Only its first line, and only from `venator`.
@@ -180,8 +181,8 @@ test "missing system features hidden" {
     s.boot_logo = false
     s.keyboard = .None
     let t = screen_of(at_screen(s, .System, 80, 40), 80, 40)
-    for text in ["OVERDRIVE", "BOOT LOGO", "KEYBOARD LIGHT"] { assert !t.contains(text) }
-    assert t.contains("THEME") && t.contains("VERSIONS")
+    for text in ["overdrive", "Boot logo", "Keyboard light"] { assert !t.contains(text) }
+    assert t.contains("Theme") && t.contains("Versions")
 }
 
 test "boot logo support is read from the firmware's tables" {
@@ -241,5 +242,49 @@ test "after a question, Enter doesn't reach the power modes" {
         show(mut t, a)
         settle_focus(a, mut t.rt, mut seen)
         assert !(action_for(key(terminal.KEY_ENTER), a, mut t.rt) is .Some(.Power { .. }))
+    }
+}
+
+test "choosing a logo says what to do, step by step" {
+    provide { std.sys.Host } {
+        for size in [(60u16, 20u16), (80, 24), (110, 45), (190, 47)] {
+            let a = at_system()
+            a.resize(size.0, size.1)
+            let _ = a.act(.StartImage, 0)
+            let t = screen_of(a, size.0, size.1)
+            for text in ["Drag", "type", "JPEG, PNG, GIF, BMP, WebP", "Enter", "too large.", "password when the terminal asks.", "switch on.", "Esc", "~/Pictures/logo.png"] {
+                if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
+                assert t.contains(text)
+            }
+            assert click_on(mut t, a, "Check the image") == .Some(Action.Submit) && click_on(mut t, a, "Cancel") == .Some(Action.Cancel)
+            // The example makes room for what is typed, and the end of a long path stays in view.
+            for _ in 0..30 {
+                let _ = a.act(.Type { code: 'a' }, 0)
+                let _ = a.act(.Type { code: '/' }, 0)
+            }
+            let _ = a.act(.Type { code: 'z' }, 0)
+            let u = screen_of(a, size.0, size.1)
+            assert u.contains("a/z▏") && !u.contains("logo.png")
+            assert tui.lint_layout(u.rt.view.decl, u.rt.laid).is_empty()
+        }
+    }
+}
+
+test "an empty path doesn't check anything" {
+    let a = at_system()
+    let _ = a.act(.StartImage, 0)
+    assert runs(a.act(.Submit, 0)).is_empty() && a.typing.is_some()
+}
+
+test "every theme can be clicked at every size" {
+    for size in [(60u16, 20u16), (80, 24), (100, 34), (110, 45), (190, 47)] {
+        let a = at_system()
+        a.resize(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        for i in 0..THEMES.len() {
+            let (kind, name) = THEMES[i]
+            let word = name[..name.find(" ") ?? name.len()].clone()
+            assert click_on(mut t, a, word) == .Some(Action.Theme { kind })
+        }
     }
 }

@@ -1,74 +1,113 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// What surrounds every screen: readings, power modes, tabs and help.
+// What surrounds every screen: the screens' names, readings, messages, power
+// modes and help.
 namespace venator_tui
 
 pub const MIN_COLS: u16 = 60
 pub const MIN_ROWS: u16 = 20
 
 /// Whether the big logo fits.
-priv fn big(a: App) -> bool { a.cols >= 80 && a.rows >= 28 }
+priv fn big(a: App) -> bool { a.cols >= 80 && a.rows >= 40 }
 
-priv fn temperatures(a: App, mut v: tui.View<Action>, p: Palette) {
+/// Whether there is an empty row at the top and at the bottom.
+priv fn airy(a: App) -> bool { a.rows >= 24 }
+
+/// Rows between the names of the screens and the message row.
+pub fn body_rows(a: App) -> u64 {
+    // The names and their underline, the message, the power modes.
+    let used: u64 = 4
+    if airy(a) { used += 2 }
+    if big(a) { used += LOGO_HEIGHT.to_u64() + 1 }
+    if a.rows.to_u64() > used { a.rows.to_u64() - used } else { 0 }
+}
+
+/// A row of the frame, in line with the content.
+priv fn line(a: App, mut v: tui.View<Action>, body: (mut tui.View<Action>) -> ()) {
+    v.row(width: .Fill, height: .fixed(1), padding: tui.Insets.x(margin(a).to_u8())) { mut v => body(mut v) }
+}
+
+priv fn temperatures(a: App, mut v: tui.View<Action>, p: Palette, names: bool) {
+    let first = true
     for t in a.hw.temps {
         if t.0 == "cpu" || t.0 == "gpu" {
-            let hot = heat(t.1, p)
+            let word = if !names { "" } else if t.0 == "cpu" { "CPU " } else { "GPU " }
             v.rich { mut v =>
-                v.span(if t.0 == "cpu" { "CPU " } else { "GPU " }, foreground: p.muted, background: p.bg)
-                v.span("${t.1}°", foreground: hot, background: p.bg)
+                v.span(if first { word.clone() } else if names { "   $word" } else { " $word" }, foreground: p.muted, background: p.bg)
+                v.span("${t.1}°", foreground: if t.1 >= 80 { heat(t.1, p) } else { p.muted }, background: p.bg)
             }
+            first = false
         }
     }
 }
 
-priv fn fans(a: App, mut v: tui.View<Action>, p: Palette) {
-    if a.hw.fans.is_empty() { return }
-    let text: str = ""
-    for rpm in a.hw.fans { text.push(if text.is_empty() { "$rpm" } else { "/$rpm" }) }
-    v.rich { mut v =>
-        v.span("fans ", foreground: p.muted, background: p.bg)
-        v.span(text, foreground: p.fg, background: p.bg)
-    }
+priv fn fan_speeds(a: App) -> str {
+    if a.hw.fans.is_empty() { return "" }
+    let text: str = "Fans "
+    for i in 0..a.hw.fans.len() { text.push(if i == 0 { "${a.hw.fans[i]}" } else { " / ${a.hw.fans[i]}" }) }
+    text.push(" rpm")
+    text
+}
+
+/// What the battery is doing, in a word.
+priv fn charge_word(a: App) -> str {
+    if a.hw.on_ac == .Some(false) { return ", on battery" }
+    if a.hw.battery.status == "Charging" { return ", charging" }
+    if holding(a.hw.battery) { return ", holding" }
+    ""
 }
 
 priv fn charge(a: App, mut v: tui.View<Action>, p: Palette) {
-    let power: str = match a.hw.on_ac {
-        .Some(true) => "AC ",
-        .Some(false) => "battery ",
-        .None => "",
-    }
-    if a.hw.battery.percent is .Some(n) { power.push("$n%") }
-    v.text(power, foreground: p.fg, background: p.bg)
+    let .Some(n) = a.hw.battery.percent else { return }
+    v.text(if a.cols >= 90 { "$n%${charge_word(a)}" } else { "$n%" }, foreground: if n <= 10 { p.error } else { p.muted }, background: p.bg)
 }
 
+const SCREENS: [(Screen, str); 7] = [(.Lights, "Lights"), (.Keyboard, "Keyboard"), (.Scenes, "Scenes"), (.Power, "Power"), (.Battery, "Battery"), (.Disk, "Disk"), (.System, "System")]
+const WORDMARK: str = "VENATOR"
+
 priv fn header(a: App, mut v: tui.View<Action>, p: Palette) {
-    if !big(a) {
-        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
-            v.text("VENATOR", foreground: p.accent, background: p.bg, bold: true)
-            v.spacer(.Fill, .fixed(1))
-            temperatures(a, mut v, p)
-            fans(a, mut v, p)
-            charge(a, mut v, p)
+    if airy(a) { v.spacer(.fixed(1), .fixed(1)) }
+    if big(a) {
+        v.row(width: .Fill, height: .fixed(LOGO_HEIGHT), justify: .Center) { mut v =>
+            v.canvas("logo", tag: TAG_LOGO, width: .fixed(LOGO_WIDTH), height: .fixed(LOGO_HEIGHT), background: p.bg)
         }
-        return
+        v.spacer(.fixed(1), .fixed(1))
     }
-    v.row(width: .Fill, height: .fixed(LOGO_HEIGHT)) { mut v =>
-        v.canvas("logo", tag: TAG_LOGO, width: .fixed(LOGO_WIDTH), height: .fixed(LOGO_HEIGHT), background: p.bg)
-        v.col(width: .Fill, height: .fixed(LOGO_HEIGHT)) { mut v =>
-            v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
-                v.spacer(.Fill, .fixed(1))
-                temperatures(a, mut v, p)
+    // The name goes away before a screen does.
+    let named = !big(a) && a.cols >= 80
+    let space: u16 = if a.cols >= 104 { 3 } else { 2 }
+    let mono = v.color_depth() == .Mono
+    line(a, mut v) { mut v =>
+        if named {
+            v.text(WORDMARK, foreground: if accent_of(a.prefs.theme, a.kb) is .Some(c) { c.packed() } else { p.fg }, background: p.bg, bold: true)
+            v.spacer(.fixed(space), .fixed(1))
+        }
+        for i in 0..SCREENS.len() {
+            let (screen, name) = SCREENS[i]
+            let on = a.screen == screen
+            let key = "tab-$i"
+            let focused = v.is_focused(v.child_id(key))
+            if i > 0 { v.spacer(.fixed(if mono && a.cols < 70 { 0 } else { space }), .fixed(1)) }
+            v.button(key, if on && mono { "[$name]" } else { name.clone() }, Action.Go { screen }, padding: tui.Insets.zero()
+                foreground: if on || focused { p.fg } else { p.muted }, background: if focused { p.line } else { p.bg }, bold: on, underline: focused)
+        }
+        v.spacer(.Fill, .fixed(1))
+        if a.cols >= 78 { temperatures(a, mut v, p, a.cols >= 96) }
+        if a.cols >= 124 { v.text("   ${fan_speeds(a)}", foreground: p.muted, background: p.bg) }
+        if a.cols >= 70 { chip(mut v, p, Chip { key: "help-button", label: "?", on: false, action: .Help }) }
+    }
+    line(a, mut v) { mut v =>
+        let before: u16 = if named { std.text.str_width(WORDMARK).to_u16() + space } else { 0 }
+        for i in 0..SCREENS.len() {
+            let wide = std.text.str_width(SCREENS[i].1).to_u16()
+            if SCREENS[i].0 == a.screen {
+                v.spacer(.fixed(before), .fixed(1))
+                let mark = ""
+                if !mono { for _ in 0..wide { mark.push("▔") } }
+                v.text(mark, foreground: p.accent, background: p.bg)
             }
-            v.row(width: .Fill, height: .fixed(1)) { mut v =>
-                v.spacer(.Fill, .fixed(1))
-                fans(a, mut v, p)
-            }
-            v.row(width: .Fill, height: .fixed(1)) { mut v =>
-                v.spacer(.Fill, .fixed(1))
-                charge(a, mut v, p)
-            }
+            before += wide + space
         }
     }
-    v.spacer(.fixed(1), .fixed(1))
 }
 
 pub fn power_name(raw: str) -> Option<str> {
@@ -82,98 +121,135 @@ pub fn power_name(raw: str) -> Option<str> {
     }
 }
 
+/// The colour of a power mode: green, white, blue, pink and violet, from the
+/// calmest to the fastest. A light one is made lighter still if a theme's
+/// background needs it.
+pub fn mode_rgb(raw: str, theme: ThemeKind) -> Rgb {
+    let c = match raw {
+        "low-power" => Rgb { r: 72, g: 214, b: 118 },
+        "balanced" => Rgb { r: 84, g: 160, b: 255 },
+        "balanced-performance" => Rgb { r: 255, g: 105, b: 180 },
+        "performance" => Rgb { r: 168, g: 112, b: 255 },
+        _ => Rgb { r: 244, g: 245, b: 248 },
+    }
+    readable(c, ground_rgb(theme))
+}
+
+/// The same for text and chips. The terminal's own colours are used if the
+/// theme leaves them alone.
+pub fn mode_ink(raw: str, theme: ThemeKind) -> Option<ui.tokens.PackedColor> {
+    if theme != .Terminal { return .Some(mode_rgb(raw, theme).packed()) }
+    .Some(ui.tokens.PackedColor.ansi(match raw {
+        "low-power" => 10,
+        "balanced" => 12,
+        "balanced-performance" => 13,
+        "performance" => 5,
+        _ => 7,
+    }))
+}
+
+/// The power mode right now, and the battery.
 priv fn power_row(a: App, mut v: tui.View<Action>, p: Palette) {
-    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
-        v.text("POWER", foreground: p.muted, background: p.bg)
+    line(a, mut v) { mut v =>
         let now = a.power()
+        v.text(if a.hw.profiles.is_empty() { "Power modes aren't available" } else if a.cols >= 80 { "Mode " } else { "Mode" }, foreground: p.muted, background: p.bg)
         for raw in a.hw.profiles {
             if power_name(raw) is .Some(name) {
-                chip(mut v, p, Chip { key: "power-$raw", label: name.clone(), on: raw == now, action: .Power { name: raw.clone() }, dim: a.locked(raw) })
+                chip(mut v, p, Chip { key: "power-$raw", label: name.clone(), on: raw == now, action: .Power { name: raw.clone() }, dim: a.locked(raw), tint: mode_ink(raw, a.prefs.theme) })
+                if a.cols >= 90 { v.spacer(.fixed(1), .fixed(1)) }
             }
         }
-        if a.hw.profiles.is_empty() { v.text("not available", foreground: p.muted, background: p.bg) }
+        v.spacer(.Fill, .fixed(1))
+        charge(a, mut v, p)
     }
 }
 
+/// Keys worth knowing on this screen.
+priv fn hint(a: App) -> str {
+    let colours = (a.screen == .Lights || a.screen == .Keyboard || a.both()) && (a.kb.is_some() || a.bar.is_some())
+    if colours && a.cols < 70 { "←→ colour   # type it   ? help" } else if colours { "←→ colour   shift ←→ strength   # type it   ? help" } else { "arrows move   Enter chooses   ? help   q quits" }
+}
+
 priv fn status(a: App, mut v: tui.View<Action>, p: Palette) {
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+    line(a, mut v) { mut v =>
         if a.quitting {
             v.text("Saving…  (q again quits now)", foreground: p.fg, background: p.bg)
         } else if a.message is .Some(text) {
             let end = text.find("\n") ?? text.len()
             v.text_untrusted(text[..end], foreground: p.error, background: p.bg, width: .Fill)
         } else if a.notice is .Some(text) {
-            v.text_untrusted(text, foreground: p.accent, background: p.bg, width: .Fill)
+            v.text_untrusted(text, foreground: p.fg, background: p.bg, width: .Fill)
         } else if a.typing.is_some() {
-            v.text("Enter to use it, Esc to cancel", foreground: p.muted, background: p.bg)
+            v.text(if a.typing is .Some(t) && t.field == .Image { "Enter to check it, Esc to cancel" } else { "Enter to use it, Esc to cancel" }, foreground: p.muted, background: p.bg)
         } else {
-            rule(mut v, p)
+            v.text(hint(a), foreground: p.dim, background: p.bg)
         }
     }
 }
 
-const SCREENS: [(Screen, str); 6] = [(.Lights, "Lights"), (.Keyboard, "Keyboard"), (.Scenes, "Scenes"), (.Power, "Power"), (.Battery, "Battery"), (.System, "System")]
-
-priv fn footer(a: App, mut v: tui.View<Action>, p: Palette) {
-    v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        for i in 0..6 {
-            let (screen, name) = SCREENS[i]
-            let text = if a.cols < 70 { name.clone() } else { "${i + 1} $name" }
-            chip(mut v, p, Chip { key: "tab-$i", label: move text, on: a.screen == screen, action: .Go { screen } })
-        }
-        v.spacer(.Fill, .fixed(1))
-        chip(mut v, p, Chip { key: "help-button", label: "?", on: false, action: .Help })
-    }
-}
-
-const HELP: [(str, str); 11] = [
-    ("1-6", "screens"), ("arrows, Tab", "move"), ("left, right", "change a slider"), ("Enter", "choose")
+const HELP: [(str, str); 12] = [
+    ("1-7", "screens"), ("arrows, Tab", "move"), ("left, right", "change a colour or slider"), ("shift + those", "colour strength"), ("Enter", "choose")
     ("#", "type a colour"), ("k", "type key names (Keyboard)"), ("p", "power modes")
     ("/, s, o", "find, save, open folder (Scenes)")
-    ("t", "theme"), ("mouse", "click, or drag sliders and keys"), ("q, Esc", "quit")
+    ("t", "theme"), ("mouse", "click or drag anything"), ("q, Esc", "quit")
 ]
 
 priv fn help(mut v: tui.View<Action>, p: Palette) {
-    v.overlay("help", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, 0)) { mut v =>
+    v.overlay("help", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.muted, background: p.bg, padding: tui.Insets.xy(2, 1)) { mut v =>
         for h in HELP {
             v.row(width: .Fill, height: .fixed(1)) { mut v =>
-                v.text(h.0, foreground: p.accent, background: p.bg, width: .fixed(14), bold: true)
-                v.text(h.1, foreground: p.fg, background: p.bg)
+                v.text(h.0, foreground: p.fg, background: p.bg, width: .fixed(15), bold: true)
+                v.text(h.1, foreground: p.muted, background: p.bg)
             }
         }
     }
 }
 
+/// Colours the library uses where none is given. The terminal theme leaves
+/// those to the terminal, which can be a light one.
+pub fn dress(a: App, mut rt: tui.Runtime<Action>) {
+    let now = rt.theme()
+    let wanted = tui.Theme.from(.Dark, now.depth)
+    if a.prefs.theme == .Terminal { wanted = tui.Theme { depth: now.depth } }
+    if now.base.raw() != wanted.base.raw() { rt.set_theme(wanted) }
+}
+
 pub fn draw(a: App, mut v: tui.View<Action>) {
-    let p = palette(a.prefs.theme, a.kb)
+    let p = palette(a.prefs.theme)
     if a.cols < MIN_COLS || a.rows < MIN_ROWS {
         v.col(width: .Fill, height: .Fill, background: p.bg, clip: true) { mut v =>
             v.text("Venator needs a larger window (60x20).", foreground: p.fg, background: p.bg, width: .Fill)
         }
         return
     }
-    v.col(width: .Fill, height: .Fill, background: p.bg, padding: tui.Insets.x(1)) { mut v =>
+    v.col(width: .Fill, height: .Fill, background: p.bg) { mut v =>
         header(a, mut v, p)
-        power_row(a, mut v, p)
-        rule(mut v, p)
         v.scroll("body", width: .Fill, height: .Fill, offset_y: a.scroll, background: p.bg, scrollbar: false) { mut v =>
             if a.screen == .Lights {
                 lights(a, mut v, p)
             } else if a.screen == .Keyboard {
                 keyboard(a, mut v, p)
-            } else if a.screen == .Scenes {
-                scenes(a, mut v, p)
-            } else if a.screen == .Power {
-                power(a, mut v, p)
-            } else if a.screen == .Battery {
-                battery(a, mut v, p)
             } else {
-                system(a, mut v, p)
+                v.col(width: .Fill, height: .Hug, padding: tui.Insets.x(margin(a).to_u8())) { mut v =>
+                    if a.screen == .Scenes {
+                        scenes(a, mut v, p)
+                    } else if a.screen == .Power {
+                        power(a, mut v, p)
+                    } else if a.screen == .Battery {
+                        battery(a, mut v, p)
+                    } else if a.screen == .Disk {
+                        disk(a, mut v, p)
+                    } else {
+                        system(a, mut v, p)
+                    }
+                }
             }
         }
         status(a, mut v, p)
-        footer(a, mut v, p)
+        power_row(a, mut v, p)
+        if airy(a) { v.spacer(.fixed(1), .fixed(1)) }
     }
+    if a.typing is .Some(t) { if t.field == .Image { logo_guide(a, t.text, mut v, p) } }
     if a.question is .Some(q) { question(q, mut v, p) }
     if a.help { help(mut v, p) }
 }

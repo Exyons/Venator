@@ -12,7 +12,11 @@ pub const KINDS: [SceneKind; 4] = [.Theme, .Design, .Animation, .Profile]
 pub struct Scene {
     pub kind: SceneKind
     pub name: str
+    pub look: Look = Look { mode: "", colours: [], bar: .None }
 }
+
+/// The same file, whatever it looks like now.
+pub fn Scene.same(s: Scene, other: Scene) -> bool { s.kind == other.kind && s.name == other.name }
 
 /// The profile `venator` keeps by itself and brings back at login.
 pub const LOGIN_PROFILE: str = "default"
@@ -40,23 +44,31 @@ priv fn place(k: SceneKind) -> (str, Vec<str>) {
 /// are listed once; `venator` then uses the user's.
 pub fn list_scenes(p: Paths) -> Vec<Scene> needs { std.sys.Fs } {
     let out: Vec<Scene> = []
+    let keys = load_keymap(p)
     for kind in KINDS {
         let (folder, endings) = place(kind)
         let roots: Vec<str> = [p.config.clone()]
         if kind != .Profile { for dir in p.share { roots.push(dir.clone()) } }
-        let names: Vec<str> = []
+        let names: Vec<(str, Look)> = []
         for root in roots {
             for file in names_in(std.path.join(root, folder)) {
                 for end in endings {
                     if !file.ends_with(end) { continue }
                     let name: str = file[..file.len() - end.len()].clone()
-                    if name.is_empty() || name.starts_with("_") || name == "README" || names.contains(name) { continue }
-                    names.push(move name)
+                    if name.is_empty() || name.starts_with("_") || name == "README" { continue }
+                    let known = false
+                    for n in names { if n.0 == name { known = true } }
+                    if known { continue }
+                    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(root, folder), file))
+                    names.push((move name, look_in(kind, file, text ?? "", keys)))
                 }
             }
         }
-        names.sort()
-        for name in names { out.push(Scene { kind, name: name.clone() }) }
+        // The user's own come first until here.
+        let order: Vec<str> = []
+        for n in names { order.push(n.0.clone()) }
+        order.sort()
+        for name in order { for n in names { if n.0 == name { out.push(Scene { kind, name: name.clone(), look: n.1.clone() }) } } }
     }
     out
 }

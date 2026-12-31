@@ -5,9 +5,9 @@ priv fn board(mode: str, color: str) -> Option<Keyboard> {
     .Some(Keyboard { mode: mode.clone(), color: rgb(color), brightness: 200, speed: .None, direction: .None, modes: [], frame: [] })
 }
 
-priv fn accent_raw(kind: ThemeKind, kb: Option<Keyboard>) -> u32 { palette(kind, kb).accent.raw() }
+priv fn accent_raw(kind: ThemeKind, kb: Option<Keyboard>) -> u32 { (accent_of(kind, kb) ?? BLACK).packed().raw() }
 
-test "accent follows the keyboard, else Predator red" {
+test "the logo follows the keyboard, else it is Predator red" {
     let red = ui.tokens.PackedColor.rgb(255, 59, 59).raw()
     assert accent_raw(.Keyboard, board("static", "#00ff80")) == ui.tokens.PackedColor.rgb(0, 255, 128).raw()
     assert accent_raw(.Keyboard, board("breathing", "#00ff80")) == ui.tokens.PackedColor.rgb(0, 255, 128).raw()
@@ -19,7 +19,11 @@ test "accent follows the keyboard, else Predator red" {
 }
 
 test "terminal theme uses the terminal's own colours" {
-    let p = palette(.Terminal, board("static", "#00ff80"))
+    assert accent_of(.Terminal, board("static", "#00ff80")).is_none()
+    // The lights are the only colour, unless red was chosen.
+    assert palette(.Keyboard).accent.raw() == palette(.Keyboard).fg.raw()
+    assert palette(.Red).accent.raw() == ui.tokens.PackedColor.rgb(255, 59, 59).raw()
+    let p = palette(.Terminal)
     assert p.bg.is_default()
     assert p.fg.is_default()
     assert p.accent.raw() == ui.tokens.PackedColor.ansi(9).raw()
@@ -76,4 +80,45 @@ test "recent keeps six, newest first, no repeats" {
     assert p.recent[0].hex() == "#000003"
     assert p.recent[1].hex() == "#000007"
     assert p.recent[5].hex() == "#000002"
+}
+
+test "every theme can be read" {
+    for (kind, name) in THEMES {
+        assert !name.is_empty()
+        if kind == .Terminal { continue }
+        let t = tones(kind)
+        assert contrast(t.fg, t.bg) >= 7.0 && contrast(t.muted, t.bg) >= 4.5 && contrast(t.muted, t.raised) >= 3.9
+        assert contrast(t.dim, t.bg) >= 2.2 && contrast(t.dim, t.bg) < contrast(t.muted, t.bg)
+        assert contrast(t.accent, t.bg) >= 4.5
+        for c in [t.ok, t.warn, t.error] { assert contrast(c, t.bg) >= 4.5 }
+    }
+}
+
+test "t goes through all themes, and each is remembered" {
+    let kind = ThemeKind.Keyboard
+    let seen: Vec<str> = []
+    for _ in THEMES {
+        assert !seen.contains(kind.name())
+        seen.push(kind.name())
+        assert (parse_prefs("{\"theme\": \"${kind.name()}\"}") ?? Prefs.defaults()).theme == kind
+        kind = kind.next()
+    }
+    assert kind == .Keyboard && seen.len() == THEMES.len() && THEMES.len() >= 8
+}
+
+test "a theme colours the whole window" {
+    for (kind, _) in THEMES {
+        if kind == .Terminal { continue }
+        for screen in SCREENS {
+            let a = App.new(machine(), Prefs.defaults(), small_keymap())
+            a.resize(110, 45)
+            a.prefs.theme = kind
+            let _ = a.act(.Go { screen: screen.0 }, 0)
+            let sent = screen_of(a, 110, 45).ansi_str()
+            let g = ground_rgb(kind)
+            assert sent.contains("48;2;${g.r};${g.g};${g.b}")
+            // Nothing is left of the first theme's background, except in its picture.
+            if kind != .Keyboard && kind != .Red && screen.0 != .System { assert !sent.contains("48;2;${BACKGROUND.r};${BACKGROUND.g};${BACKGROUND.b}") }
+        }
+    }
 }
