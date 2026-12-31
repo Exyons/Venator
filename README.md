@@ -6,7 +6,7 @@ laptops. It gives you full control of the per‑key RGB keyboard, the rear
 lightbar, power/thermal profiles, and battery health — from a CLI, a
 terminal UI, or systemd at login.
 
-> **Status:** v1.1 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
+> **Status:** v1.1.1 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
 > Keyboard RGB, rear lightbar, power profiles (with AC/battery policy &
 > live switching), battery health limit, USB charging while off, custom boot
 > logo, fans/thermals, profiles and boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
@@ -107,6 +107,7 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 | PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1, [`d5420f9`](https://github.com/Exyons/Venator/commit/d5420f9) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1.1, [`cdecc7a`](https://github.com/Exyons/Venator/commit/cdecc7a) |
 
 Each row covers Venator as it was at that commit. Features added later weren't
 part of that test. The pre‑release rows were tested just before the first public
@@ -504,7 +505,8 @@ PH16‑71 it's on the right side, with a small battery logo beside it.
 ### Profiles & restore‑at‑login
 
 Every `rgb` and lightbar command auto‑snapshots a `default` profile
-(including a running animation). The `venator-restore` user
+(including a running animation), and so does loading one of your own
+profiles. The `venator-restore` user
 service replays it — keyboard, lightbar, **and** the power profile for
 the current power source — at every login.
 

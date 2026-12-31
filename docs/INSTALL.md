@@ -203,9 +203,8 @@ The AC/battery policy itself is configured with `venator
 power-policy` (see the README's *Power & thermal* section). First-use
 defaults: Balanced on AC, Quiet on battery.
 
-To swap which RGB profile gets restored, edit
-`/etc/systemd/user/venator-restore.service` or override per-user
-via `~/.config/systemd/user/venator-restore.service`.
+To have one of your own profiles restored, load it once with `venator
+profile load NAME`. Whatever you set last comes back at login.
 
 ## Uninstall
 

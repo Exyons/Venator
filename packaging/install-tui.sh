@@ -38,6 +38,15 @@ as() {
 # --version only works if the system has everything the program needs.
 runs_here() { as "$1" "$2" --version >/dev/null 2>&1; }
 
+# Some systems don't allow programs in every folder, often not in /tmp.
+allows_programs() { # FOLDER
+    local try=$1/.venator-try status
+    printf '#!/bin/sh\n' >"$try" && chmod 755 "$try" && as nobody "$try" 2>/dev/null
+    status=$?
+    rm -f "$try"
+    return $status
+}
+
 put_in_place() {
     install -Dm755 "$1" "$target.new" && mv -f "$target.new" "$target" && return
     rm -f "$target.new"
@@ -105,11 +114,23 @@ download() {
         return 1
     fi
     chmod 755 "$tmp/$ASSET"
-    if ! runs_here nobody "$tmp/$ASSET"; then
-        warn "The ready-made interface doesn't run here. It needs glibc 2.34 or newer."
-        return 1
+    if runs_here nobody "$tmp/$ASSET"; then
+        put_in_place "$tmp/$ASSET"
+        return
     fi
-    put_in_place "$tmp/$ASSET"
+    if ! allows_programs "$tmp"; then
+        # Try it where it will be used.
+        if install -Dm755 "$tmp/$ASSET" "$target.new" && runs_here nobody "$target.new"; then
+            mv -f "$target.new" "$target" && return
+        fi
+        rm -f "$target.new"
+        if ! allows_programs "${target%/*}"; then
+            warn "The ready-made interface can't run from ${target%/*}: programs aren't allowed there."
+            return 1
+        fi
+    fi
+    warn "The ready-made interface doesn't run here. It needs glibc 2.34 or newer."
+    return 1
 }
 
 tmp=$(mktemp -d) || exit 0

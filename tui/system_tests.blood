@@ -127,12 +127,12 @@ test "keyboard timeout" {
     assert a.prefs.timeout == 30 && count(out, "prefs") == 1
     assert runs(out) == ["rgb static #c800ff --brightness 200 --timeout 30"]
     let _ = a.receive(done(.None))
-    // Scenes keep it too, except profiles, which have their own.
+    // Scenes keep it too, and so do profiles.
     let theme = Scene { kind: .Theme, name: "ocean" }
     assert runs(a.act(.Apply { scene: theme }, 0)) == ["unified apply --timeout 30 ocean"]
     let _ = a.receive(done(.None))
     let mine = Scene { kind: .Profile, name: "mine" }
-    assert runs(a.act(.Apply { scene: mine }, 0)) == ["profile load mine"]
+    assert runs(a.act(.Apply { scene: mine }, 0)) == ["profile load --timeout 30 mine"]
 }
 
 test "the timeout doesn't replace a running animation" {

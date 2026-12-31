@@ -10,7 +10,7 @@ priv fn explain(k: SceneKind) -> str {
         .Theme => "a look for keyboard and lightbar",
         .Design => "a colour for every key",
         .Animation => "keeps running after you quit",
-        .Profile => "saved by you; default comes back at login",
+        .Profile => "saved by you",
     }
 }
 
@@ -76,7 +76,7 @@ priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list
                 let s = list[i]
                 let each = share(width + space, per, i - from) - space
                 let on = if a.scene is .Some(now) { now.same(s) } else { false }
-                let deletes = kind == .Profile && s.name != LOGIN_PROFILE
+                let deletes = kind == .Profile
                 v.col(width: .fixed(each), height: .Hug) { mut v =>
                     if v.color_depth() != .Mono { v.canvas("look-${kind.word()}-$i", tag: TAG_SCENE + (first + i).to_u32(), width: .Fill, height: .fixed(2), background: p.bg) }
                     v.row(width: .Fill, height: .fixed(1)) { mut v => scene_name(mut v, p, s, on, each - (if deletes { 3 } else { 0 }), deletes) }
@@ -135,7 +135,8 @@ pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
         }
         let shown = a.shown()
         if shown.is_empty() && a.listed {
-            v.text(if a.scenes.is_empty() { "No scenes found. Install Venator again to get the ones it comes with." } else { "Nothing matches." }
+            let none_saved = a.only == .Some(.Profile) && matching(a.scenes, "", .Some(.Profile)).is_empty()
+            v.text(if none_saved && !a.scenes.is_empty() { "No profiles yet. Press s to save how the keyboard looks now." } else if a.scenes.is_empty() { "No scenes found. Install Venator again to get the ones it comes with." } else { "Nothing matches." }
                 foreground: p.fg, background: p.bg, width: .Fill)
             gap(mut v)
         }
