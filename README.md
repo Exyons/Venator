@@ -466,6 +466,8 @@ moment you plug or unplug — no need to wait for the next login.
 venator battery info
 venator battery limit 80          # cap charge at 80% (extends pack life)
 venator battery limit off         # back to 100%
+venator battery calibrate on      # charge, drain and charge again (hours)
+venator battery calibrate off     # when it is full again
 ```
 
 ### USB charging while off

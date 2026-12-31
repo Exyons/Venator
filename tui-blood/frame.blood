@@ -165,9 +165,10 @@ pub fn draw(a: App, mut v: tui.View<Action>) {
                 scenes(a, mut v, p)
             } else if a.screen == .Power {
                 power(a, mut v, p)
+            } else if a.screen == .Battery {
+                battery(a, mut v, p)
             } else {
-                v.text("This screen isn't built yet.", foreground: p.fg, background: p.bg, bold: true)
-                v.text("Until then: venator tui --old", foreground: p.muted, background: p.bg)
+                system(a, mut v, p)
             }
         }
         status(a, mut v, p)

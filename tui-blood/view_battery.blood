@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Battery screen.
+namespace venator_tui
+
+/// A heading with a few words of explanation.
+priv fn section(mut v: tui.View<Action>, p: Palette, title: str, hint: str) {
+    v.spacer(.fixed(1), .fixed(1))
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        heading(mut v, p, title)
+        v.text(hint, foreground: p.muted, background: p.bg)
+    }
+}
+
+priv fn chip_lines(mut v: tui.View<Action>, p: Palette, chips: Vec<Chip>, width: u16) {
+    for r in chip_rows(chips, width) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v => for i in r.0..r.1 { chip(mut v, p, chips[i]) } }
+    }
+}
+
+/// One value of a setting.
+priv fn setting_chip(a: App, what: Setting, value: u8, name: str) -> Chip {
+    Chip { key: "set-$name", label: name.clone(), on: a.setting(what) == .Some(value), action: .Set { what, value } }
+}
+
+priv fn info_of(b: Battery, key: str) -> str {
+    for i in b.info { if i.0 == key { return i.1.clone() } }
+    ""
+}
+
+priv fn condition(a: App, mut v: tui.View<Action>, p: Palette) {
+    let b = a.hw.battery
+    let made: Vec<str> = []
+    for key in ["manufacturer", "model_name", "technology"] {
+        let value = info_of(b, key)
+        if !value.is_empty() { made.push(move value) }
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        heading(mut v, p, "BATTERY")
+        v.text_untrusted(std.text.join(made, " "), foreground: p.muted, background: p.bg)
+    }
+    if b.percent is .None && b.status.is_empty() {
+        v.text("No battery found.", foreground: p.fg, background: p.bg)
+        return
+    }
+    if b.percent is .Some(n) {
+        let part = std.num.min(100, n.to_u64())
+        meter(mut v, p, "Charge", "$n%", part * BAR / 100, if n <= 10 { p.error } else if n <= 20 { p.warn } else { p.fg })
+    }
+    if battery_health(b.info) is .Some(n) { meter(mut v, p, "Health", "$n%", n * BAR / 100, p.fg) }
+    let words: str = b.status.clone()
+    // The firmware stops at 80, and starts again a little below it.
+    if words == "Not charging" && b.limit == .Some(true) && (b.percent ?? 0) >= 75 { words = "Holding at the 80% limit, not charging" }
+    let cycles = info_of(b, "cycle_count")
+    if !cycles.is_empty() && cycles != "0" { words.push(if words.is_empty() { "$cycles charge cycles" } else { ", $cycles charge cycles" }) }
+    v.text_untrusted(words, foreground: p.muted, background: p.bg)
+}
+
+pub fn battery(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        condition(a, mut v, p)
+        if a.setting(.Limit).is_some() {
+            section(mut v, p, "CHARGE LIMIT", "80% makes the battery last longer")
+            chip_lines(mut v, p, [setting_chip(a, .Limit, 1, "Stop at 80%"), setting_chip(a, .Limit, 0, "Charge to 100%")], width)
+        }
+        if a.setting(.UsbCharging).is_some() {
+            section(mut v, p, "USB CHARGING WHILE OFF", "one port, marked with a battery")
+            chip_lines(mut v, p, [
+                setting_chip(a, .UsbCharging, 0, "off"), setting_chip(a, .UsbCharging, 30, "until 30%")
+                setting_chip(a, .UsbCharging, 20, "until 20%"), setting_chip(a, .UsbCharging, 10, "until 10%")
+            ], width)
+        }
+        if a.setting(.Calibration) is .Some(now) {
+            section(mut v, p, "CALIBRATION", "measures the real capacity, takes hours")
+            if now == 0 {
+                chip_lines(mut v, p, [Chip { key: "calibrate", label: "Start it…", on: false, action: .Set { what: .Calibration, value: 1 }, dim: a.hw.on_ac == .Some(false) }], width)
+            } else {
+                v.text("Running. Keep the charger connected.", foreground: p.warn, background: p.bg)
+                v.text("Stop it when the battery is full again.", foreground: p.warn, background: p.bg)
+                chip_lines(mut v, p, [Chip { key: "calibrate", label: "Stop it", on: false, action: .Set { what: .Calibration, value: 0 } }], width)
+            }
+        }
+    }
+}

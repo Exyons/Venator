@@ -62,12 +62,28 @@ def fake_machine(root):
     put("sys/class/power_supply/AC/online", "1\n")
     put("sys/class/hwmon/hwmon0/name", "acer\n")
     put("sys/class/hwmon/hwmon0/temp1_input", "48000\n")
+    put("sys/class/hwmon/hwmon0/fan1_input", "2243\n")
+    put("sys/class/hwmon/hwmon0/fan2_input", "2257\n")
+    put("sys/class/power_supply/BAT1/type", "Battery\n")
+    put("sys/class/power_supply/BAT1/capacity", "67\n")
+    put("sys/class/power_supply/BAT1/status", "Charging\n")
+    put("sys/class/power_supply/BAT1/cycle_count", "308\n")
+    put("sys/class/power_supply/BAT1/charge_full", "3640000\n")
+    put("sys/class/power_supply/BAT1/charge_full_design", "5884000\n")
+    put("sys/class/venator/battery0/health_mode", "1\n")
+    put("sys/class/venator/battery0/calibration_mode", "0\n")
+    put("sys/class/venator/usb0/off_charging", "20\n")
+    put("sys/class/venator/gaming0/lcd_overdrive", "0\n")
+    (root / "sys/firmware/dmi/entries/172-0").mkdir(parents=True)
     manager = "sys/fs/cgroup/system.slice/power-profiles-daemon.service"
     (root / manager).mkdir(parents=True)
     for folder in ("config/profiles", "units"):
         (root / folder).mkdir(parents=True)
     put("bin/xdg-open", f'#!/bin/sh\necho "xdg-open $*" >> "{root}/log"\n')
     (root / "bin/xdg-open").chmod(0o755)
+    # Found before the real one, which must never run here.
+    put("bin/sudo", f'#!/bin/sh\necho "sudo $*" >> "{root}/log"\nexec "$@"\n')
+    (root / "bin/sudo").chmod(0o755)
     put("venator", '#!/bin/sh\n'
         f'echo "$*" >> "{root}/log"\n'
         # Asks on the terminal itself, as sudo does.
@@ -77,6 +93,9 @@ def fake_machine(root):
         '  exit 0\nfi\n'
         f'[ "$1 $2" = "profile save" ] && : > "{root}/config/profiles/$3.json"\n'
         f'[ "$1" = power ] && echo "$2" > "{root}/sys/firmware/acpi/platform_profile"\n'
+        '[ "$1" = --version ] && echo "venator 1.0 (kernel module 1.0)"\n'
+        f'[ "$1 $2 $3" = "battery limit off" ] && echo 0 > "{root}/sys/class/venator/battery0/health_mode"\n'
+        'case "$1 $2 $3" in "boot-logo check "*bad*) echo "venator: image refused: the file is damaged" >&2; exit 1;; esac\n'
         # The driver reports what it was last set to.
         f'cd "{root}/{bar}"\n'
         'case "$1 $2" in\n'
@@ -390,7 +409,71 @@ def both(program, root):
     tui.finish()
 
 
-PARTS = {"both": both, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
+def switches(program, root):
+    """Battery and System: a switch, a refused logo and one that is installed."""
+    log = root / "log"
+    tui = started(program, root)
+
+    def click(x, word):
+        row = slider_row(tui, word)
+        tui.out = b""
+        tui.send(f"\x1b[<0;{x};{row}M\x1b[<0;{x};{row}m".encode())
+        tui.read(0.6)
+
+    tui.out = b""
+    tui.send(b"5")
+    tui.read(0.5)
+    click(20, b"Charge to")
+    check("charge limit", log.read_text().splitlines() == ["battery limit off"], repr(log.read_text()))
+    tui.out = b""
+    tui.send(b"6")
+    tui.read(0.6)
+    check("versions", "command 1.0 (kernel module 1.0)" in plain(tui.out))
+    click(6, b"Choose an")
+    log.write_text("")
+    tui.send(b"/tmp/bad.png\r")
+    tui.read(0.6)
+    check("a refused logo stops there", "damaged" in plain(tui.out) and "sudo" not in log.read_text(), repr(log.read_text()))
+    log.write_text("")
+    tui.out = b""
+    tui.send(b"\r")    # still on the same button
+    tui.read(0.3)
+    tui.send(b"\x1b[200~'/tmp/my logo.png'\x1b[201~\r")
+    tui.read(3, until=b"Press Enter")
+    tui.send(b"\r")
+    tui.read(0.8)
+    check("a good logo is installed with sudo", log.read_text().splitlines() == [
+        "boot-logo check /tmp/my logo.png", f"sudo {root}/venator boot-logo set /tmp/my logo.png",
+        "boot-logo set /tmp/my logo.png"], repr(log.read_text()))
+    check("back on System", "BOOT LOGO" in plain(tui.out[tui.out.rfind(b"Press Enter"):]))
+    tui.send(b"q")
+    check("quit after the logo", tui.finish() == 0)
+
+
+def fans(program, root):
+    """The fans turn on Power, cheaply, and nothing moves anywhere else."""
+    tui = started(program, root)
+    tui.send(b"4")
+    tui.read(0.5)
+    before = tui.cpu()
+    drawn = tui.read(4)
+    used = (tui.cpu() - before) / 4 * 100
+    check("fans turn", len(drawn) > 2000, f"{len(drawn) / 4 / 1024:.1f} kB/s")
+    check("CPU with fans", used < 4, f"{used:.1f}%")
+    tui.send(b"5")
+    tui.read(0.5)
+    check("nothing moves on Battery", not tui.read(1.5))
+    tui.send(b"4")
+    tui.read(0.3)
+    for fan in (1, 2):
+        (root / f"sys/class/hwmon/hwmon0/fan{fan}_input").write_text("0\n")
+    tui.read(2.5)
+    check("stopped fans stand still", not tui.read(1.5))
+    tui.send(b"q")
+    check("quit from Power", tui.finish() == 0)
+
+
+PARTS = {"fans": fans, "both": both, "switches": switches, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
 
 
 def main():

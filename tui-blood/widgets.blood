@@ -194,6 +194,10 @@ pub fn paint(a: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Gri
             paint_keys(a, area, top, mut g)
         } else if slot.tag == TAG_LOGO {
             paint_logo(accent_of(a.prefs.theme, a.kb), area, mut g)
+        } else if slot.tag >= TAG_FAN {
+            let top = area.y.to_i64()
+            if tui.canvas_origin(d, l, slot.id) is .Some(at) { top = at.1 }
+            paint_fan(a, (slot.tag - TAG_FAN).to_u64(), area, top, mut g)
         } else if slider_of(slot.tag) is .Some(s) {
             paint_slider(a, s, area, mut g)
         }

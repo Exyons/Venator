@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The System screen: theme, keyboard timeout, LCD overdrive, boot logo and
+// versions.
+namespace venator_tui
+
+const THEMES: [(ThemeKind, str); 3] = [(.Keyboard, "Keyboard colour"), (.Red, "Predator red"), (.Terminal, "Terminal colours")]
+const TIMEOUTS: [u8; 6] = [0, 5, 10, 20, 30, 60]
+
+priv fn timeout_chips(a: App) -> Vec<Chip> {
+    let chips: Vec<Chip> = []
+    let known = false
+    for s in TIMEOUTS {
+        if s == a.prefs.timeout { known = true }
+        chips.push(Chip { key: "timeout-$s", label: if s == 0 { "Keyboard decides" } else { "$s s" }, on: s == a.prefs.timeout, action: .Timeout { seconds: s } })
+    }
+    // Set in the file by hand.
+    let mine = a.prefs.timeout
+    if !known { chips.push(Chip { key: "timeout-own", label: "$mine s", on: true, action: .Timeout { seconds: mine } }) }
+    chips
+}
+
+priv fn logo_row(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
+    if a.typing is .Some(t) {
+        if t.field == .Image {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+                v.text("image", foreground: p.accent, background: p.bg, bold: true)
+                v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+            }
+            return
+        }
+    }
+    chip_lines(mut v, p, [
+        Chip { key: "logo-pick", label: "Choose an image…", on: false, action: .StartImage }
+        Chip { key: "logo-reset", label: "Restore Acer's logo…", on: false, action: .AskResetLogo }
+    ], width)
+}
+
+pub fn system(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+            heading(mut v, p, "THEME")
+            v.text("of this window", foreground: p.muted, background: p.bg)
+        }
+        let themes: Vec<Chip> = []
+        for t in THEMES { themes.push(Chip { key: "theme-${t.0.name()}", label: t.1.clone(), on: a.prefs.theme == t.0, action: .Theme { kind: t.0 } }) }
+        chip_lines(mut v, p, themes, width)
+        if a.kb.is_some() {
+            section(mut v, p, "KEYBOARD LIGHT OFF AFTER", "with no key pressed")
+            chip_lines(mut v, p, timeout_chips(a), width)
+        }
+        if a.setting(.Overdrive).is_some() {
+            section(mut v, p, "LCD OVERDRIVE", "sharper motion, slight ghosting")
+            chip_lines(mut v, p, [setting_chip(a, .Overdrive, 0, "off"), setting_chip(a, .Overdrive, 1, "on")], width)
+        }
+        if a.hw.boot_logo {
+            section(mut v, p, "BOOT LOGO", "shown at power-on; asks for your password")
+            logo_row(a, mut v, p, width)
+        }
+        section(mut v, p, "VERSIONS", "")
+        let command = if a.version is .Some(text) { ", command $text" } else { "" }
+        v.text_untrusted("interface $VERSION$command", foreground: p.fg, background: p.bg, width: .Fill)
+    }
+}

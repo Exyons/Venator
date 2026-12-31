@@ -65,6 +65,8 @@ pub struct State {
     pub fans: Vec<u32>
     pub temps: Vec<(str, i32)>
     pub overdrive: Option<bool>
+    /// The firmware can show another logo at power-on.
+    pub boot_logo: bool
     /// A `venator` animation is painting the keyboard.
     pub animation: bool
     pub policy: Policy
@@ -120,6 +122,39 @@ priv fn read_byte(dir: str, name: str) -> Option<u8> needs { std.sys.Fs } {
 
 priv fn read_flag(dir: str, name: str) -> Option<bool> needs { std.sys.Fs } {
     let .Some(n) = read_int(dir, name) else { return .None }
+    .Some(n != 0)
+}
+
+/// Like `read_line`, for a value the firmware has to be asked for. It can fail
+/// when another program asks at the same moment, so it is tried again, and
+/// `last` is kept if that doesn't help.
+priv fn read_asked(dir: str, name: str, last: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let path = std.path.join(dir, name)
+    for _ in 0..3 {
+        let got: Option<str> = try std.sys.Fs.read_text(path)
+        if got is .Some(text) {
+            let end = text.find("\n") ?? text.len()
+            return .Some(text[..end].trim().clone())
+        }
+        if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    }
+    last.clone()
+}
+
+priv fn asked_byte(dir: str, name: str, last: Option<u8>) -> Option<u8> needs { std.sys.Fs } {
+    let old: Option<str> = .None
+    if last is .Some(n) { old = .Some("$n") }
+    let .Some(text) = read_asked(dir, name, old) else { return .None }
+    let n: Option<u64> = try std.text.parse_u64(text)
+    let .Some(value) = n else { return .None }
+    if value > 255 { return .None }
+    .Some(value.to_u8())
+}
+
+priv fn asked_flag(dir: str, name: str, last: Option<bool>) -> Option<bool> needs { std.sys.Fs } {
+    let old: Option<u8> = .None
+    if last is .Some(on) { old = .Some(if on { 1 } else { 0 }) }
+    let .Some(n) = asked_byte(dir, name, old) else { return .None }
     .Some(n != 0)
 }
 
@@ -210,7 +245,7 @@ priv fn read_lightbar(class: str) -> Option<Lightbar> needs { std.sys.Fs } {
     })
 }
 
-priv fn read_battery(class: str, supplies: str, names: Vec<str>, last: Option<State>) -> Battery needs { std.sys.Fs } {
+priv fn read_battery(class: str, supplies: str, names: Vec<str>, last: Option<State>, full: bool) -> Battery needs { std.sys.Fs } {
     let ours = std.path.join(class, "battery0")
     let bat = ""
     for name in names {
@@ -225,12 +260,14 @@ priv fn read_battery(class: str, supplies: str, names: Vec<str>, last: Option<St
     if !bat.is_empty() {
         percent = read_byte(bat, "capacity")
         status = read_line(bat, "status") ?? ""
+        // The PH16-71 goes on saying this after it stopped at the limit.
+        if status == "Charging" && read_int(bat, "current_now") == .Some(0) { status = "Not charging" }
         // Each of these takes 0.15 ms, and they hardly ever change.
-        if last is .None { for key in ["manufacturer", "model_name", "technology", "charge_full", "charge_full_design"] {
+        if full { for key in ["manufacturer", "model_name", "technology", "charge_full", "charge_full_design", "energy_full", "energy_full_design", "cycle_count"] {
             if read_line(bat, key) is .Some(v) { info.push((key.clone(), v.clone())) }
         } }
     }
-    if last is .Some(old) {
+    if !full && last is .Some(old) {
         return Battery {
             percent
             status: move status
@@ -241,16 +278,18 @@ priv fn read_battery(class: str, supplies: str, names: Vec<str>, last: Option<St
         }
     }
     // Boards in mainline acer_wmi_battery's list have these beside the battery.
-    let limit = read_flag(ours, "health_mode")
-    if limit.is_none() && !bat.is_empty() { limit = read_flag(bat, "health_mode") }
-    let calibrating = read_flag(ours, "calibration_mode")
-    if calibrating.is_none() && !bat.is_empty() { calibrating = read_flag(bat, "calibration_mode") }
+    let before = Battery { percent: .None, status: "", limit: .None, calibrating: .None, usb_off: .None, info: [] }
+    if last is .Some(old) { before = old.battery.clone() }
+    let limit = asked_flag(ours, "health_mode", before.limit)
+    if limit.is_none() && !bat.is_empty() { limit = asked_flag(bat, "health_mode", before.limit) }
+    let calibrating = asked_flag(ours, "calibration_mode", before.calibrating)
+    if calibrating.is_none() && !bat.is_empty() { calibrating = asked_flag(bat, "calibration_mode", before.calibrating) }
     Battery {
         percent
         status: move status
         limit
         calibrating
-        usb_off: read_byte(std.path.join(class, "usb0"), "off_charging")
+        usb_off: asked_byte(std.path.join(class, "usb0"), "off_charging", before.usb_off)
         info: move info
     }
 }
@@ -324,14 +363,17 @@ priv fn read_managers(p: Paths) -> Vec<(str, bool)> needs { std.sys.Fs } {
     out
 }
 
-pub fn read_state(p: Paths) -> State needs { std.sys.Fs } { read_with(p, .None, true) }
+pub fn read_state(p: Paths) -> State needs { std.sys.Fs } { read_with(p, .None, true, true) }
+
+/// Reads everything again. A value that can't be read now stays as in `last`.
+pub fn read_again(p: Paths, last: State) -> State needs { std.sys.Fs } { read_with(p, .Some(last.clone()), true, true) }
 
 /// Like `read_state`, but keeps the values that only `venator` changes. The
 /// firmware takes 5 to 10 ms of processor time for each of them, and for the
 /// power mode, which can be left out too.
-pub fn read_quick(p: Paths, last: State, profile: bool) -> State needs { std.sys.Fs } { read_with(p, .Some(last.clone()), profile) }
+pub fn read_quick(p: Paths, last: State, profile: bool) -> State needs { std.sys.Fs } { read_with(p, .Some(last.clone()), profile, false) }
 
-priv fn read_with(p: Paths, last: Option<State>, read_profile: bool) -> State needs { std.sys.Fs } {
+priv fn read_with(p: Paths, last: Option<State>, read_profile: bool, full: bool) -> State needs { std.sys.Fs } {
     let class = std.path.join(p.sys, "class/venator")
     let acpi = std.path.join(p.sys, "firmware/acpi")
     let supplies = std.path.join(p.sys, "class/power_supply")
@@ -358,23 +400,24 @@ priv fn read_with(p: Paths, last: Option<State>, read_profile: bool) -> State ne
         }
     }
     let profile: Option<str> = .None
-    if last is .Some(old) && !read_profile {
-        profile = old.profile.clone()
-    } else {
-        profile = read_line(acpi, "platform_profile")
-    }
+    if last is .Some(old) { profile = old.profile.clone() }
+    if read_profile { profile = read_asked(acpi, "platform_profile", profile) }
+    let overdrive: Option<bool> = .None
+    if last is .Some(old) { overdrive = old.overdrive }
+    if full { overdrive = asked_flag(std.path.join(class, "gaming0"), "lcd_overdrive", overdrive) }
     State {
         keyboard: read_keyboard(class)
         lightbar: read_lightbar(class)
-        battery: read_battery(class, supplies, supply_names, last)
+        battery: read_battery(class, supplies, supply_names, last, full)
         profile: move profile
         profiles: std.text.split_whitespace(read_line(acpi, "platform_profile_choices") ?? "")
         on_ac: read_on_ac(supplies, supply_names)
         fans: move fans
         temps: move temps
-        overdrive: if last is .Some(old) { old.overdrive } else { read_flag(std.path.join(class, "gaming0"), "lcd_overdrive") }
+        overdrive
+        boot_logo: if !full && last is .Some(old) { old.boot_logo } else { std.sys.Fs.exists(std.path.join(p.sys, "firmware/dmi/entries/172-0")) ?? false }
         animation: animation_running(p)
         policy: read_policy(p)
-        managers: if last is .Some(old) { old.managers.clone() } else { read_managers(p) }
+        managers: if !full && last is .Some(old) { old.managers.clone() } else { read_managers(p) }
     }
 }

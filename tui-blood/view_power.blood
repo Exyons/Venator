@@ -4,14 +4,7 @@
 namespace venator_tui
 
 const BAR: u64 = 30
-const FAN_FULL: u64 = 6000
 const VALUE_WIDTH: u16 = 10
-
-/// How many of `width` cells a fan's speed fills.
-pub fn fan_bar(rpm: u32, width: u64) -> u64 {
-    if rpm == 0 { return 0 }
-    std.num.max(1, std.num.min(width, (rpm.to_u64() * width + FAN_FULL / 2) / FAN_FULL))
-}
 
 /// The colour of a temperature: amber from 80°, red from 90°.
 pub fn heat(t: i32, p: Palette) -> ui.tokens.PackedColor { if t >= 90 { p.error } else if t >= 80 { p.warn } else { p.fg } }
@@ -103,9 +96,18 @@ priv fn sensor_name(key: str) -> str {
 priv fn readings(a: App, mut v: tui.View<Action>, p: Palette) {
     if !a.hw.fans.is_empty() {
         heading(mut v, p, "FANS")
-        for i in 0..a.hw.fans.len() {
-            let rpm = a.hw.fans[i]
-            meter(mut v, p, fan_name(i), "$rpm rpm", fan_bar(rpm, BAR), p.fg)
+        // Two beside each other.
+        for first in 0..a.hw.fans.len() {
+            if first % 2 == 1 { continue }
+            v.row(width: .Fill, height: .fixed(FAN_ROWS)) { mut v =>
+                for i in first..std.num.min(first + 2, a.hw.fans.len()) {
+                    v.canvas("fan-$i", tag: TAG_FAN + i.to_u32(), width: .fixed(FAN_COLS), height: .fixed(FAN_ROWS), background: p.bg)
+                    v.col(width: .fixed(14), height: .Hug, padding: tui.Insets.xy(1, 2)) { mut v =>
+                        v.text(fan_name(i), foreground: p.muted, background: p.bg)
+                        v.text("${a.hw.fans[i]} rpm", foreground: p.fg, background: p.bg, bold: true)
+                    }
+                }
+            }
         }
         v.spacer(.fixed(1), .fixed(1))
     }

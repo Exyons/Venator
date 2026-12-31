@@ -55,6 +55,12 @@ pub enum Action {
     ToggleAdvanced
     /// Stops other power managers, or allows them again.
     Managers { stop: bool }
+    /// A switch of the Battery or System screen.
+    Set { what: Setting, value: u8 }
+    Timeout { seconds: u8 }
+    StartImage
+    AskResetLogo
+    Theme { kind: ThemeKind }
     CycleTheme
     Help
     Scroll { by: i32 }
@@ -69,14 +75,22 @@ pub enum Effect {
     ListScenes
     /// The user's own designs, animations and profiles.
     OpenFolder
-    /// A command that needs the terminal, to ask for a password.
-    Foreground { args: Vec<str> }
+    /// A command that needs the terminal, to ask for a password. `root` runs
+    /// all of it with sudo.
+    Foreground { args: Vec<str>, root: bool }
     Quit
 }
 
-/// Asked before something is lost.
+/// Asked before something is lost or takes long.
 @derive(Eq)
-pub enum Question { Delete { name: str }, Replace { name: str } }
+pub enum Question {
+    Delete { name: str }
+    Replace { name: str }
+    Calibrate
+    /// `why` is what `venator` said about the size.
+    Shrink { path: str, why: str }
+    ResetLogo
+}
 
 /// What the threads report.
 pub enum Event {
@@ -87,7 +101,7 @@ pub enum Event {
 }
 
 @derive(Copy, Eq)
-pub enum Field { Hex, Keys, Filter, Profile }
+pub enum Field { Hex, Keys, Filter, Profile, Image }
 
 pub struct Typing {
     pub field: Field
@@ -145,10 +159,26 @@ pub struct App {
     priv battery_wanted: Option<str>
     /// Whether Performance and Turbo can be chosen for the battery.
     pub advanced: bool
+    /// Switches being changed.
+    priv set_wanted: Vec<(Setting, u8)>
+    /// The image being checked.
+    priv logo: Option<Logo>
+    /// Of the `venator` command, once it is known.
+    pub version: Option<str>
+    priv version_asked: bool
+    /// How far each fan has turned, in turns.
+    pub turns: Vec<f32>
+    /// When the fans were last moved, and when to move them again.
+    priv turned_at: Option<u64>
+    priv turn_next: u64
+    /// The user's folder, for `~`.
+    pub home: str
 }
 
 const PAUSE_NS: u64 = 300_000_000
 const TYPING_MAX: u64 = 120
+/// The longest path Linux takes.
+const PATH_MAX: u64 = 4096
 
 pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
     let a = App {
@@ -162,6 +192,8 @@ pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
         kb_changed: false, bar_changed: false, colour_changed: false, release_at: .None
         stopping: false, kb_before: .None, power_wanted: .None
         ac_wanted: .None, battery_wanted: .None, advanced: !battery_safe(state.policy.battery)
+        set_wanted: [], logo: .None, version: .None, version_asked: false, home: ""
+        turns: [], turned_at: .None, turn_next: 0
     }
     a.fix_target()
     a.follow_colour()
@@ -224,8 +256,93 @@ priv fn App.policy_done(mut a: App, tag: SaveTag, worked: bool) {
     }
 }
 
+/// The value to show for a switch; `.None` if the machine doesn't have it.
+pub fn App.setting(a: App, what: Setting) -> Option<u8> {
+    for w in a.set_wanted { if w.0 == what { return .Some(w.1) } }
+    a.hw.setting(what)
+}
+
+priv fn App.change_setting(mut a: App, what: Setting, value: u8) {
+    a.set_wanted.retain { w => w.0 != what }
+    a.set_wanted.push((what, value))
+    a.queue.add(Job { args: setting_args(what, value), after_seq: 0, tag: what.tag() })
+}
+
+/// The command for a switch has finished, and no newer one is waiting.
+priv fn App.setting_done(mut a: App, tag: SaveTag, worked: bool) {
+    let .Some(what) = setting_of(tag) else { return }
+    if a.queue.has(tag) { return }
+    if worked && a.setting(what) is .Some(value) { a.hw.keep_setting(what, value) }
+    a.set_wanted.retain { w => w.0 != what }
+}
+
+priv fn App.check_logo(mut a: App, logo: Logo) {
+    a.notice = .Some("Checking the image…")
+    a.queue.add(Job { args: logo_args("check", logo), after_seq: 0, tag: .LogoCheck })
+    a.logo = .Some(logo.clone())
+}
+
+/// Only an image that passed is handed to sudo. True if `error` was dealt with.
+priv fn App.logo_checked(mut a: App, error: Option<str>) -> bool {
+    a.notice = .None
+    let .Some(found) = a.logo else { return false }
+    let logo = found.clone()
+    a.logo = .None
+    if a.quitting || a.screen != .System { return false }
+    if error is .Some(text) {
+        if logo.resize || !text.contains("--resize") { return false }
+        let why: str = text.replace(" Add --resize to shrink it", "").replace("venator: ", "").replace("image refused: ", "")
+        a.question = .Some(Question.Shrink { path: logo.path.clone(), why: move why })
+        return true
+    }
+    a.queue.add(Job { args: logo_args("set", logo), after_seq: 0, tag: .Terminal })
+    false
+}
+
+priv fn App.set_timeout(mut a: App, seconds: u8, mut out: Vec<Effect>) {
+    a.prefs.timeout = seconds
+    out.push(.SavePrefs)
+    if a.hw.animation {
+        a.notice = .Some("Used from the next effect or animation on.")
+        return
+    }
+    if a.kb is .Some(kb) { if kb.mode != "off" { a.queue.add(kb_job(kb, seconds, a.kb_seq)) } }
+}
+
 /// When `tick` has to run next.
-pub fn App.deadline(a: App) -> Option<u64> { a.release_at }
+pub fn App.deadline(a: App) -> Option<u64> {
+    if a.turned_at.is_none() { return a.release_at }
+    .Some(if a.release_at is .Some(at) { std.num.min(at, a.turn_next) } else { a.turn_next })
+}
+
+const FRAME_NS: u64 = 50_000_000
+const FRAME_ON_BATTERY_NS: u64 = 66_000_000
+
+/// Moves the fans on the Power screen. True when they have to be drawn again.
+/// Real fans turn too fast to follow, so these are slower: 4000 rpm is one
+/// turn a second.
+pub fn App.spin(mut a: App, now_ns: u64) -> bool {
+    let moving = false
+    for rpm in a.hw.fans { if rpm > 0 { moving = true } }
+    if a.screen != .Power || !moving {
+        a.turned_at = .None
+        return false
+    }
+    if a.turned_at.is_some() && now_ns < a.turn_next { return false }
+    while a.turns.len() < a.hw.fans.len() { a.turns.push(0.0) }
+    if a.turned_at is .Some(before) {
+        // Go on smoothly after the program was held up.
+        let ms = std.num.min(100, (now_ns - before) / 1_000_000).to_f32()
+        for i in 0..a.hw.fans.len() {
+            // Any faster would look like turning backwards.
+            let speed = std.num.min(5600, a.hw.fans[i]).to_f32() / 4000.0
+            a.turns[i] = std.f32.fract(a.turns[i] + speed * ms / 1000.0)
+        }
+    }
+    a.turned_at = .Some(now_ns)
+    a.turn_next = now_ns + (if a.hw.on_ac == .Some(false) { FRAME_ON_BATTERY_NS } else { FRAME_NS })
+    true
+}
 
 /// The lightbar modes that show the chosen colour.
 pub fn bar_uses_colour(mode: str) -> bool {
@@ -553,7 +670,7 @@ priv fn App.save(mut a: App, mut out: Vec<Effect>) {
 /// Starts the next command, or quits once everything is saved.
 priv fn App.pump(mut a: App, mut out: Vec<Effect>) {
     if a.queue.next(a.kb_written, a.bar_written) is .Some(job) {
-        out.push(if job.tag == .Terminal { Effect.Foreground { args: job.args.clone() } } else { Effect.Run { job: job.clone() } })
+        out.push(if job.tag == .Terminal { Effect.Foreground { args: job.args.clone(), root: job.args[0] == "boot-logo" } } else { Effect.Run { job: job.clone() } })
     }
     if a.quitting && a.queue.is_empty() { out.push(.Quit) }
 }
@@ -647,7 +764,7 @@ priv fn App.apply_scene(mut a: App, scene: Scene, mut out: Vec<Effect>) {
     // A change still waiting to be saved would undo the scene.
     a.save(mut out)
     a.scene = .Some(scene.clone())
-    a.queue.add(Job { args: apply_args(scene), after_seq: 0, tag: .Scene })
+    a.queue.add(Job { args: apply_args(scene, a.prefs.timeout), after_seq: 0, tag: .Scene })
 }
 
 priv fn App.save_profile(mut a: App, name: str, mut out: Vec<Effect>) {
@@ -692,6 +809,10 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
             }
             a.scroll = 0
             if screen == .Scenes { out.push(.ListScenes) }
+            if screen == .System && !a.version_asked {
+                a.version_asked = true
+                a.queue.add(Job { args: ["--version"], after_seq: 0, tag: .Version })
+            }
         },
         .SetSlider { slider, at } => {
             a.drag = .Some(slider)
@@ -772,6 +893,9 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
                     match asked {
                         .Delete { name } => a.profile_job("delete", name, mut out),
                         .Replace { name } => a.profile_job("save", name, mut out),
+                        .Calibrate => a.change_setting(.Calibration, 1),
+                        .Shrink { path, .. } => a.check_logo(Logo { path: path.clone(), resize: true }),
+                        .ResetLogo => a.queue.add(Job { args: ["boot-logo", "reset"], after_seq: 0, tag: .Terminal }),
                     }
                 }
             }
@@ -786,7 +910,7 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
         .Type { code } => {
             if a.typing is .Some(t) {
                 let text = t.text.clone()
-                if text.len() < TYPING_MAX && std.text.Char.check(code) is .Some(c) { std.text.push_char(mut text, c) }
+                if text.len() < (if t.field == .Image { PATH_MAX } else { TYPING_MAX }) && std.text.Char.check(code) is .Some(c) { std.text.push_char(mut text, c) }
                 a.typing = .Some(Typing { field: t.field, text: move text })
             }
         },
@@ -810,10 +934,27 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
                         if found.len() == 1 && !a.filter.is_empty() { a.apply_scene(found[0], mut out) }
                     },
                     .Profile => a.save_profile(text, mut out),
+                    .Image => if !text.trim().is_empty() { a.check_logo(Logo { path: image_path(text, a.home), resize: false }) },
                 }
             }
         },
         .Cancel => a.typing = .None,
+        .Set { what, value } => if what == .Calibration && value != 0 {
+            if a.hw.on_ac == .Some(false) {
+                a.message = .Some("Connect the charger first. Calibration needs it.")
+            } else {
+                a.question = .Some(Question.Calibrate)
+            }
+        } else {
+            a.change_setting(what, value)
+        },
+        .Timeout { seconds } => a.set_timeout(seconds, mut out),
+        .StartImage => a.typing = .Some(Typing { field: .Image, text: "" }),
+        .AskResetLogo => a.question = .Some(Question.ResetLogo),
+        .Theme { kind } => {
+            a.prefs.theme = kind
+            out.push(.SavePrefs)
+        },
         .CycleTheme => {
             a.prefs.theme = a.prefs.theme.next()
             out.push(.SavePrefs)
@@ -889,13 +1030,23 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
             changed = true
             let tag = a.queue.finished()
             a.policy_done(tag, done.error.is_none())
+            a.setting_done(tag, done.error.is_none())
+            let handled = tag == .Version
+            if tag == .Version && done.error.is_none() {
+                let end = done.out.find("\n") ?? done.out.len()
+                let line = done.out[..end].trim()
+                if line.starts_with("venator ") { a.version = .Some(line[8..].clone()) }
+            }
+            if tag == .LogoCheck { handled = a.logo_checked(done.error) }
             if tag == .Keyboard && a.stopping {
                 a.stopping = false
                 a.hw.animation = false
                 // Catch up with changes made while it was being stopped.
                 if a.kb_changed && done.error.is_none() { a.send_kb(mut out) }
             }
-            if done.error is .Some(text) {
+            if handled {
+                // Nothing went wrong that the user has to read.
+            } else if done.error is .Some(text) {
                 a.message = .Some(text.clone())
                 if tag == .Power && !a.queue.has(.Power) { a.power_wanted = .None }
                 if tag == .Scene && !a.queue.has(.Scene) { a.scene = .None }

@@ -192,3 +192,28 @@ test "a quick reading skips the slow firmware values" {
         assert full.battery.usb_off == .Some(0) && full.overdrive == .Some(true)
     }
 }
+
+test "a value the firmware fails to give keeps its last one" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        let before = read_state(p)
+        let files = ["firmware/acpi/platform_profile", "class/venator/battery0/health_mode", "class/venator/battery0/calibration_mode", "class/venator/usb0/off_charging", "class/venator/gaming0/lcd_overdrive"]
+        for f in files { std.sys.Fs.remove(std.path.join(p.sys, f))? }
+        // Gone for good: the driver was unloaded.
+        let gone = read_again(p, before)
+        assert gone.profile.is_none() && gone.overdrive.is_none() && gone.battery.limit.is_none()
+        assert gone.battery.calibrating.is_none() && gone.battery.usb_off.is_none()
+        // There, but reading fails, as a folder does.
+        for f in files { std.sys.Fs.make_dir_all(std.path.join(p.sys, f))? }
+        let kept = read_again(p, before)
+        assert kept.profile == before.profile && kept.overdrive == before.overdrive && kept.battery == before.battery
+        assert read_quick(p, before, true).profile == before.profile
+        assert read_state(p).profile.is_none()
+        // A new value is still taken.
+        std.sys.Fs.remove_tree(std.path.join(p.sys, "firmware/acpi/platform_profile"))?
+        put(tmp.path(), "sys/firmware/acpi/platform_profile", "quiet\n")?
+        assert read_again(p, before).profile == .Some("quiet")
+    }
+}

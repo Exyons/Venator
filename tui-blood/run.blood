@@ -57,12 +57,15 @@ priv fn open_folder(p: Paths) needs { std.sys.Fs, std.sys.Process } {
 }
 
 /// Runs a `venator` command in the terminal, where it can ask for a password.
-priv fn hand_over(cli: str, args: Vec<str>) needs { std.sys.Process, std.sys.ProcSys } {
+priv fn hand_over(cli: str, args: Vec<str>, root: bool) needs { std.sys.Process, std.sys.ProcSys } {
     // Ctrl-C is for the command. `env` undoes that for the command itself.
     let before = std.sys.ProcSys.signal(std.os.SIGINT, std.sys.SIG_IGN)
-    let script = "trap : INT; echo; echo 'This changes a system service, so it needs your password.'; \"$$@\"; echo; printf 'Press Enter to go back to Venator. '; read -r _"
+    let script = "trap : INT; echo; echo 'This changes the system, so it needs your password.'; \"$$@\"; echo; printf 'Press Enter to go back to Venator. '; read -r _"
     let argv: Vec<std.bytes.Bytes> = []
-    for part in ["env", "--default-signal=INT", "sh", "-c", script, "sh", cli.clone()] { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
+    let words: Vec<str> = ["env", "--default-signal=INT", "sh", "-c", script, "sh"]
+    if root { words.push("sudo") }
+    words.push(cli.clone())
+    for part in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
     for part in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     // The next reading shows whether it worked.
@@ -90,7 +93,7 @@ priv fn reader_loop(p: Paths, first: State, ask: std.sync.Channel<Ask>, report: 
             .Err(.Closed) => break,
         }
         quick = if forced || quick >= FULL_EVERY { 0 } else { quick + 1 }
-        let now = if quick == 0 { read_state(p) } else { read_quick(p, last, quick % 2 == 0) }
+        let now = if quick == 0 { read_again(p, last) } else { read_quick(p, last, quick % 2 == 0) }
         if forced || now != last {
             report(now)
             last = move now
@@ -106,6 +109,7 @@ pub fn run(p: Paths) -> u8
             terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
     let first = read_state(p)
     let app = App.new(first, load_prefs(p), load_keymap(p))
+    app.home = std.sys.Env.var("HOME") ?? ""
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()
     defer terminal.WakeChannel.close(move wake)
@@ -214,8 +218,7 @@ priv fn interface(
     let events = Vec.with_capacity<terminal.Event>(64)
     let status: u8 = 0
     let quit = false
-    // The screen that last got its starting focus.
-    let focused: Option<Screen> = .None
+    let seen = Seen.nothing()
     let give_up: u64 = 0
     let next_frame: u64 = 0
 
@@ -226,12 +229,10 @@ priv fn interface(
         } }
         // At most 60 frames a second, 30 on battery.
         let now = h.now()
+        if app.spin(now) { rt.mark_dirty() }
         if rt.is_dirty() && now >= next_frame {
             let _ = rt.render_with_canvas(now, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
-            if focused != .Some(app.screen) {
-                focused = .Some(app.screen)
-                start_focus(app, mut rt)
-            }
+            settle_focus(app, mut rt, mut seen)
             if !rt.flush(mut h) {
                 status = 1
                 break
@@ -273,6 +274,7 @@ priv fn interface(
             // the one before it left, except while a slider is moving.
             if stale {
                 let _ = rt.paint_with_canvas(at, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
+                settle_focus(app, mut rt, mut seen)
                 rt.mark_dirty()
                 stale = false
             }
@@ -296,17 +298,17 @@ priv fn interface(
                 .SavePrefs => { let _ = chores.try_send(Chore.Prefs { prefs: app.prefs.clone() }) },
                 .ListScenes => { let _ = ask.try_send(.Scenes) },
                 .OpenFolder => { let _ = chores.try_send(Chore.Folder) },
-                .Foreground { args } => {
+                .Foreground { args, root } => {
                     let _ = terminal.Host.close(move h)
-                    hand_over(cli, args)
-                    let _ = inbox.try_send(Event.Finished { done: Done { args: args.clone(), error: .None } })
+                    hand_over(cli, args, root)
+                    let _ = inbox.try_send(Event.Finished { done: Done { args: args.clone(), error: .None, out: "" } })
                     let _ = ask.try_send(.Hardware)
                     // Nothing of the old screen is left, so start over.
                     h = tui.open_host(config)
                     rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
                     let ws = h.size()
                     if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
-                    focused = .None
+                    seen = Seen.nothing()
                     next_frame = 0
                 },
                 .Quit => quit = true,

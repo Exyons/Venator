@@ -105,8 +105,8 @@ priv fn focused_slider(rt: tui.Runtime<Action>) -> Option<Slider> {
     .None
 }
 
-/// Focuses the first button in the scrolling part that does this.
-priv fn focus_action(wanted: Action, mut rt: tui.Runtime<Action>) {
+/// Focuses the first button that does this. False if there is none.
+priv fn focus_action(wanted: Action, mut rt: tui.Runtime<Action>) -> bool {
     for i in 0..rt.view.decl.len() {
         let m = rt.view.decl.msg_idx[i]
         if m < 0 { continue }
@@ -114,19 +114,31 @@ priv fn focus_action(wanted: Action, mut rt: tui.Runtime<Action>) {
             let id = rt.view.decl.id[i]
             let _ = rt.focus.set(rt.view.decl, id)
             rt.mark_dirty()
-            return
+            return true
         }
     }
+    false
 }
 
 /// Starts each screen where a stray Enter changes nothing.
 pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
     if a.screen == .Scenes && canvas_of(rt, TAG_HUE).is_none() {
-        focus_action(Action.ShowKind { kind: a.only }, mut rt)
+        let _ = focus_action(Action.ShowKind { kind: a.only }, mut rt)
         return
     }
     if a.screen == .Power {
-        focus_action(Action.Policy { battery: false, name: a.policy(false) }, mut rt)
+        let _ = focus_action(Action.Policy { battery: false, name: a.policy(false) }, mut rt)
+        return
+    }
+    if a.screen == .System {
+        let _ = focus_action(Action.Theme { kind: a.prefs.theme }, mut rt)
+        return
+    }
+    if a.screen == .Battery {
+        for what in [Setting.Limit, Setting.UsbCharging] {
+            if a.setting(what) is .Some(value) { if focus_action(Action.Set { what, value }, mut rt) { return } }
+        }
+        let _ = focus_action(Action.Go { screen: .Battery }, mut rt)
         return
     }
     for slot in rt.view.decl.canvases {
@@ -137,6 +149,37 @@ pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
             return
         }
     }
+}
+
+/// What the focus was last settled for.
+@derive(Copy)
+pub struct Seen {
+    pub screen: Option<Screen>
+    pub field: Option<Field>
+}
+
+pub fn Seen.nothing() -> Seen { Seen { screen: .None, field: .None } }
+
+/// Keeps the focus off the power modes after a new screen or a text field,
+/// where Enter would switch them by accident. Call after drawing.
+pub fn settle_focus(a: App, mut rt: tui.Runtime<Action>, mut seen: Seen) {
+    let field: Option<Field> = .None
+    if a.typing is .Some(t) { field = .Some(t.field) }
+    if seen.screen != .Some(a.screen) {
+        seen.screen = .Some(a.screen)
+        start_focus(a, mut rt)
+    } else if field.is_none() && seen.field is .Some(before) {
+        // Back to the button that opened the field.
+        let opener: Action = match before {
+            .Hex => .StartHex,
+            .Keys => .StartKeys,
+            .Filter => .StartFilter,
+            .Profile => .StartSave,
+            .Image => .StartImage,
+        }
+        if !focus_action(opener, mut rt) { start_focus(a, mut rt) }
+    }
+    seen.field = field
 }
 
 /// Focuses the active power mode, or the first one.

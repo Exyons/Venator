@@ -83,13 +83,16 @@ priv fn with_name(move args: Vec<str>, name: str) -> Vec<str> {
     args
 }
 
-pub fn apply_args(s: Scene) -> Vec<str> {
-    match s.kind {
-        .Theme => with_name(["unified", "apply"], s.name),
-        .Design => with_name(["rgb", "design"], s.name),
-        .Animation => with_name(["rgb", "animate"], s.name),
-        .Profile => profile_args("load", s.name),
+pub fn apply_args(s: Scene, timeout: u8) -> Vec<str> {
+    let args: Vec<str> = match s.kind {
+        .Theme => ["unified", "apply"],
+        .Design => ["rgb", "design"],
+        .Animation => ["rgb", "animate"],
+        // A profile has its own timeout.
+        .Profile => return profile_args("load", s.name),
     }
+    if timeout > 0 { put_arg(mut args, "--timeout", "$timeout") }
+    with_name(move args, s.name)
 }
 
 /// `verb` is `load`, `save` or `delete`.

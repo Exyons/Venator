@@ -3,7 +3,7 @@
 namespace venator_tui
 
 @derive(Copy, Eq)
-pub enum SaveTag { None, Keyboard, Lightbar, Power, Scene, PolicyAc, PolicyBattery, Terminal }
+pub enum SaveTag { None, Keyboard, Lightbar, Power, Scene, PolicyAc, PolicyBattery, Limit, Calibration, UsbCharging, Overdrive, LogoCheck, Version, Terminal }
 
 pub struct Job {
     pub args: Vec<str>
@@ -61,6 +61,8 @@ pub fn Queue.has(q: Queue, tag: SaveTag) -> bool {
 pub struct Done {
     pub args: Vec<str>
     pub error: Option<str>
+    /// What it printed.
+    pub out: str
 }
 
 const JOB_LIMIT_NS: u64 = 20_000_000_000
@@ -84,11 +86,15 @@ pub fn run_job(cli: str, args: Vec<str>) -> Done needs { std.sys.Process } {
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     cmd.timeout_ns = JOB_LIMIT_NS
+    let said = ""
     let error: Option<str> = match try std.sys.Process.run_status(cmd) {
-        .Ok(out) => failure_text(out),
+        .Ok(out) => {
+            said = out.stdout.clone()
+            failure_text(out)
+        },
         .Err(_) => .Some("can't run $cli"),
     }
-    Done { args: args.clone(), error: move error }
+    Done { args: args.clone(), error: move error, out: move said }
 }
 
 priv fn put_arg(mut args: Vec<str>, flag: str, value: str) {

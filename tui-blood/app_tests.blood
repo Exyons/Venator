@@ -20,7 +20,7 @@ priv fn machine() -> State {
         })
         battery: Battery { percent: .Some(80), status: "Not charging", limit: .Some(true), calibrating: .Some(false), usb_off: .Some(20), info: [] }
         profile: .Some("balanced"), profiles: move profiles, on_ac: .Some(true)
-        fans: [1782, 1763], temps: [("cpu", 48), ("gpu", 44)], overdrive: .Some(false), animation: false
+        fans: [1782, 1763], temps: [("cpu", 48), ("gpu", 44)], overdrive: .Some(false), animation: false, boot_logo: true
         policy: Policy { ac: "balanced", battery: "low-power" }, managers: []
     }
 }
@@ -59,7 +59,7 @@ priv fn runs(list: Vec<Effect>) -> Vec<str> {
     out
 }
 
-priv fn done(error: Option<str>) -> Event { Event.Finished { done: Done { args: [], error: error.clone() } } }
+priv fn done(error: Option<str>) -> Event { Event.Finished { done: Done { args: [], error: error.clone(), out: "" } } }
 
 priv fn written(target: SaveTag, seq: u64) -> Event { Event.Written { target, seq, error: .None } }
 

@@ -838,7 +838,8 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
                         pass
                     last_tick = now    # don't count the paused interval as animation time
 
-            if not paused and timeout > 0 and (now - last_activity) > timeout:
+            # Without key presses to wake it, it would stay dark.
+            if kbd_fds and not paused and timeout > 0 and (now - last_activity) > timeout:
                 paused = True
                 _turn_off(dev)
 
@@ -892,6 +893,11 @@ def _loop_keepalive(timeout: int = 0) -> None:
         return
     dev = find_device()
     kbd_fds = _open_keyboard_event_devices()
+    if not kbd_fds:
+        sys.stderr.write("timeout ignored: can't see key presses, so the "
+                         "keyboard couldn't be lit again (join the 'input' "
+                         "group)\n")
+        return
 
     last_activity = time.monotonic()
     last_apply    = time.monotonic()
@@ -2239,6 +2245,40 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
     if str(target) != actual:
         print(f"  (requested {target}%; firmware applied {actual}% — "
               "PH16-71 only offers fixed 80% cap)", file=sys.stderr)
+
+
+def _calibration_path() -> Path | None:
+    """Our module's file, or the one mainline's driver has on other boards."""
+    for folder in (VENATOR_BATTERY_DIR, _find_battery()):
+        if folder is not None and (folder / "calibration_mode").exists():
+            return folder / "calibration_mode"
+    return None
+
+
+def cmd_battery_calibrate(args: argparse.Namespace) -> None:
+    p = _calibration_path()
+    if p is None:
+        die(f"battery calibration isn't available; {_battery_missing_hint()}")
+    if args.value is not None:
+        if args.value == "on" and _on_ac_power() is False:
+            die("connect the charger first; calibration needs it")
+        target = "1" if args.value == "on" else "0"
+        try:
+            p.write_text(target)
+        except PermissionError:
+            die(f"permission denied writing {p} (try sudo, or check the "
+                "venator group + udev rule)")
+        except OSError as e:
+            die(f"battery calibration: {e.strerror}")
+        if _read_first_line(p) != target:
+            die("the firmware accepted the change, but calibration is still "
+                + ("off" if target == "1" else "on"))
+    on = _read_first_line(p) == "1"
+    print(f"battery calibration: {'on' if on else 'off'}")
+    if args.value == "on":
+        print("The battery is charged to 100%, drained and charged again. That "
+              "takes hours;\nkeep the charger connected. When it is full again, "
+              "run: venator battery calibrate off")
 
 
 def cmd_usb_charging(args: argparse.Namespace) -> None:
@@ -3921,7 +3961,7 @@ def build_parser() -> argparse.ArgumentParser:
     pwatch.set_defaults(func=cmd_power_watch)
 
     bat = sub.add_parser("battery",
-                         help="battery info / charge limit / behaviour"
+                         help="battery info / charge limit / calibration"
                          ).add_subparsers(dest="bat_cmd", required=True)
 
     bat.add_parser("info", help="dump battery state").set_defaults(func=cmd_battery_info)
@@ -3932,6 +3972,13 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("value", nargs="?",
                     help="'on' / 'off' / 1..100 (omit to read the current limit)")
     bl.set_defaults(func=cmd_battery_limit)
+
+    bc = bat.add_parser("calibrate",
+                        help="measure the battery's real capacity: a full "
+                             "charge, drain and charge (takes hours)")
+    bc.add_argument("value", nargs="?", choices=("on", "off"),
+                    help="start or stop it (omit to show whether it is on)")
+    bc.set_defaults(func=cmd_battery_calibrate)
 
     bb = bat.add_parser("behaviour",
                         help="get/set charge_behaviour (auto / inhibit-charge / ...)")

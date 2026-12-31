@@ -51,9 +51,7 @@ priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list
         chips.push(Chip { key: "${kind.word()}-${s.name}", label: safe_name(s.name), on, action: .Apply { scene: s.clone() } })
         if kind == .Profile && s.name != LOGIN_PROFILE { chips.push(Chip { key: "delete-${s.name}", label: "×", on: false, action: .AskDelete { name: s.name.clone() } }) }
     }
-    for r in chip_rows(chips, width) {
-        v.row(width: .Fill, height: .fixed(1)) { mut v => for i in r.0..r.1 { chip(mut v, p, chips[i]) } }
-    }
+    chip_lines(mut v, p, chips, width)
 }
 
 priv fn bottom_row(a: App, mut v: tui.View<Action>, p: Palette) {
@@ -104,16 +102,20 @@ pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
 
 /// Asks before something is lost.
 pub fn question(q: Question, mut v: tui.View<Action>, p: Palette) {
-    let (text, yes) = match q {
-        .Delete { name } => ("Delete the profile “${safe_name(name)}”?", "Delete it  y"),
-        .Replace { name } => ("Replace the profile “${safe_name(name)}”?", "Replace it  y"),
+    let (text, more, yes) = match q {
+        .Delete { name } => ("Delete the profile “${safe_name(name)}”?", "", "Delete it  y"),
+        .Replace { name } => ("Replace the profile “${safe_name(name)}”?", "", "Replace it  y"),
+        .Calibrate => ("Calibrate the battery?", "It is charged to 100%, drained and charged again. That takes hours, and the charger has to stay connected.", "Start  y"),
+        .Shrink { why, .. } => ("This image is too large. Shrink a copy of it?", why.clone(), "Shrink it  y"),
+        .ResetLogo => ("Go back to Acer's logo?", "Your logo is removed from the boot partition.", "Restore it  y"),
     }
     v.overlay("question", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, 1)) { mut v =>
         v.text(text, foreground: p.fg, background: p.bg, bold: true, width: .Fill)
+        if !more.is_empty() { v.text_untrusted(more, foreground: p.muted, background: p.bg, width: .Fill, wrap: true) }
         v.spacer(.fixed(1), .fixed(1))
         v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
             chip(mut v, p, Chip { key: "answer-yes", label: move yes, on: false, action: .Answer { yes: true } })
-            chip(mut v, p, Chip { key: "answer-no", label: "Keep it  n", on: false, action: .Answer { yes: false } })
+            chip(mut v, p, Chip { key: "answer-no", label: "Cancel  n", on: false, action: .Answer { yes: false } })
         }
     }
 }

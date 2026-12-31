@@ -28,7 +28,7 @@ priv fn at_scenes() -> App {
     a
 }
 
-priv fn finished(args: Vec<str>, error: Option<str>) -> Event { Event.Finished { done: Done { args: args.clone(), error: error.clone() } } }
+priv fn finished(args: Vec<str>, error: Option<str>) -> Event { Event.Finished { done: Done { args: args.clone(), error: error.clone(), out: "" } } }
 
 test "lists all kinds" {
     provide { std.sys.Host } {
@@ -81,19 +81,19 @@ test "filter matches name and kind" {
 }
 
 test "apply commands" {
-    assert apply_args(Scene { kind: .Theme, name: "ocean" }) == ["unified", "apply", "ocean"]
-    assert apply_args(Scene { kind: .Design, name: "coding" }) == ["rgb", "design", "coding"]
-    assert apply_args(Scene { kind: .Animation, name: "comet" }) == ["rgb", "animate", "comet"]
-    assert apply_args(Scene { kind: .Profile, name: "gaming" }) == ["profile", "load", "gaming"]
+    assert apply_args(Scene { kind: .Theme, name: "ocean" }, 0) == ["unified", "apply", "ocean"]
+    assert apply_args(Scene { kind: .Design, name: "coding" }, 0) == ["rgb", "design", "coding"]
+    assert apply_args(Scene { kind: .Animation, name: "comet" }, 0) == ["rgb", "animate", "comet"]
+    assert apply_args(Scene { kind: .Profile, name: "gaming" }, 0) == ["profile", "load", "gaming"]
     let a = at_scenes()
     assert runs(a.act(.Apply { scene: Scene { kind: .Design, name: "coding" } }, 0)) == ["rgb design coding"]
 }
 
 test "odd file names" {
     // One argument, whatever is in it.
-    assert apply_args(Scene { kind: .Design, name: "my design" }) == ["rgb", "design", "my design"]
+    assert apply_args(Scene { kind: .Design, name: "my design" }, 0) == ["rgb", "design", "my design"]
     // Without `--`, `venator` would take this for an option.
-    assert apply_args(Scene { kind: .Animation, name: "-x" }) == ["rgb", "animate", "--", "-x"]
+    assert apply_args(Scene { kind: .Animation, name: "-x" }, 0) == ["rgb", "animate", "--", "-x"]
     assert profile_args("delete", "-x") == ["profile", "delete", "--", "-x"]
     assert safe_name("a\u{1b}[31mb\nc") == "a?[31mb?c"
     assert safe_name("abc\u{202e}def") == "abc?def"
