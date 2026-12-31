@@ -93,3 +93,22 @@ python3 -c "import sys; sys.stdout.buffer.write(bytes([0x00, 0xff, 0x00] * 128))
 echo perkey > mode
 echo 1      > apply
 ```
+
+## Lightbar zones: `/sys/class/venator/lightbar0/`
+
+| File          | Mode | Description |
+|---------------|------|-------------|
+| `zone_count`  | 0444 | Number of zones the firmware reports for the rear bar (3 on the PH16-71). `0` means no per-zone support. |
+| `zone_colors` | 0644 | One `RRGGBB` per zone, separated by spaces. Staged until `apply`. |
+
+The colours show when `mode` is `zones`:
+
+```bash
+echo "ff0000 00ff00 0000ff" > zone_colors
+echo 100   > brightness
+echo zones > mode
+echo 1     > apply
+```
+
+`zones` isn't a firmware effect. The module sends WMBH method 2 (switch the
+zones on), method 20 (brightness) and method 6 once per zone.

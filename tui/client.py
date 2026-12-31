@@ -476,7 +476,8 @@ class PredatorSenseClient:
     def get_lightbar(self) -> dict:
         """Read the kernel's cached lightbar state."""
         out = {}
-        for attr in ("mode", "brightness", "speed", "direction", "color"):
+        for attr in ("mode", "brightness", "speed", "direction", "color",
+                     "zone_count", "zone_colors"):
             p = self.LIGHTBAR_DIR / attr
             if p.exists():
                 try:
@@ -504,6 +505,12 @@ class PredatorSenseClient:
         if speed is not None:
             args += ["--speed", str(int(speed))]
         return self._run(*args)
+
+    def set_lightbar_zones(self, colors: list[str], brightness: int
+                           ) -> subprocess.CompletedProcess:
+        return self._run("lightbar", "zones",
+                         *[c.lstrip("#") for c in colors],
+                         "--brightness", str(int(brightness)))
 
     def lightbar_off(self) -> subprocess.CompletedProcess:
         return self._run("lightbar", "off")

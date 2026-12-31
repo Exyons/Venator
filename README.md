@@ -52,7 +52,8 @@ terminal UI, or systemd at login.
 - **Per‑key painting by name** — paint `W,A,S,D` or `F1` directly once
   you've recorded a keymap.
 - **Rear lightbar** — all firmware effect modes including the
-  Wireshark‑recovered Static (Direct) mode, with colour/brightness/speed.
+  Wireshark‑recovered Static (Direct) mode, with colour/brightness/speed,
+  or a separate colour for each of the 3 zones.
 - **Unified mode** — drive keyboard *and* lightbar in lockstep from one
   theme or one synchronised animation.
 - **Power & thermal** — switch platform profiles (Eco/Quiet/Balanced/
@@ -77,11 +78,10 @@ terminal UI, or systemd at login.
 | Component        | Status | Notes |
 |------------------|:------:|-------|
 | Keyboard RGB     | ✅ | Chicony MCU `04F2:0117`, USB‑HID FF02 vendor interface |
-| Rear lightbar    | ✅ | EC via `WMBH` AcerGamingFunction (method 20) |
+| Rear lightbar    | ✅ | EC via `WMBH` AcerGamingFunction (method 20), with a separate colour for each of the 3 zones |
 | Power profiles   | ✅ | mainline `acer-wmi` `platform_profile` |
 | Fans / temps     | ✅ | `acer` hwmon |
 | Battery limit    | ✅ | our kernel module (`WMBE`), with mainline fallback |
-| Per‑zone RGB     | 🚧 | works in Windows; no working Linux path found yet ([Roadmap](#roadmap)) |
 
 Primary target is the **PH16‑71**. Other Predator/Helios models with the
 same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
@@ -387,8 +387,9 @@ a keymap (`venator map discover`). Full reference:
 ```bash
 venator lightbar status
 venator lightbar modes                       # list effect modes
-venator lightbar set static '#00ffcc' --brightness 150
+venator lightbar set --mode static --color 00ffcc --brightness 150
 venator lightbar mode breathing
+venator lightbar zones ff0000 00ff00 0000ff   # one colour per zone
 venator lightbar off
 venator lightbar wake                         # recover a stuck-off bar
 ```
@@ -502,9 +503,7 @@ Planned / wanted — contributions very welcome:
 1. **Custom boot logo** — replace the BIOS splash image.
 2. **USB powered‑off charging** — toggle charging the USB‑A port while
    the laptop is asleep/off.
-3. **Per‑zone Lightbar RGB control** — works in Windows but no working Linux WMI
-   path has been found on the PH16‑71 yet.
-4. **Hosted documentation wiki** — move the deep docs to a browsable web
+3. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.

@@ -130,11 +130,20 @@ enum venator_mode {
 #define WMBH_SET_MISC_SETTING    0x16   /* in u64 out u32 */
 #define WMBH_GET_MISC_SETTING    0x17   /* in u32 out u64 */
 
-/* WMBH method 6 (SetGamingRgbKb) WAS the documented per-zone path but
- * the firmware on PH16-71 returns FAIL_TO_GET_DATA for every input
- * combination we've tested (verified vs. PredatorSense's actual
- * Wireshark traffic). Per-zone is not exposed on this chassis.
+/* Per-zone lightbar colour, as AcerECLightbarController.dll does it for
+ * SMBIOS type 172 versions 2.86..2.90 (PH16-71 is 2.89). Confirmed on
+ * hardware with BIOS 1.18.
  */
+#define WMBH_SET_LED             0x02   /* in 12B: switch zones on */
+#define WMBH_GET_LED             0x04   /* in u32 0x10, out 12B */
+#define WMBH_SET_RGB_KB          0x06   /* in 8B: colour of one zone */
+#define LB_LED_SELECT            0x10   /* byte 0 of the LED methods */
+#define LB_LED_LEN               12
+/* Byte for the rear bar: 2 bits per zone, 3 = zone doesn't exist. */
+#define LB_LED_REAR              9
+#define LB_TYPE_REAR             0x08   /* front 1, left 2, right 4 */
+#define LB_MAX_ZONES             4
+#define LB_CMD_GAP_MS            30     /* Acer sleeps this between calls */
 
 /* Feature indexes (byte 0 of the SET u64; byte 0 of the GET u32). */
 #define GP_INDEX_LCD_OVERDRIVE   0x10   /* SET only, via method 1; the
@@ -158,6 +167,8 @@ enum venator_mode {
 #define LB_MODE_SCANNER    0x06
 #define LB_MODE_STROBE     0x07
 #define LB_MODE_STATIC     0xFF   /* "Direct" mode — solid colour */
+/* Ours, never sent to the firmware: one solid colour per zone. */
+#define LB_MODE_ZONES      0xFE
 
 /* Shared bits used by both halves of the module. The struct class is
  * created in venator.c init and reused by the battery + gaming

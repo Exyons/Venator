@@ -39,6 +39,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/module.h>
@@ -64,6 +65,8 @@ struct venator_gaming {
 	u8  lb_brightness;  /* 0..255 */
 	u8  lb_dir;         /* direction byte; semantics TBD */
 	u8  lb_r, lb_g, lb_b;
+	u8  lb_zones;       /* zones on the rear bar, 0 = no per-zone support */
+	u8  lb_zone_rgb[LB_MAX_ZONES][3];
 };
 
 static struct venator_gaming *the_gaming;
@@ -298,6 +301,34 @@ static const struct attribute_group *venator_gaming_groups[] = {
 };
 
 /* ---------------------------------------------------- lightbar control */
+
+/* One lightbar call. Caller holds g->lock. */
+static int lb_call(struct venator_gaming *g, u8 method, u8 *buf, size_t len)
+{
+	struct acpi_buffer in  = { len, buf };
+	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
+	union acpi_object *obj;
+	acpi_status status;
+	int ret = 0;
+
+	status = wmidev_evaluate_method(g->wdev, 0, method, &in, &out);
+	if (ACPI_FAILURE(status))
+		return -EIO;
+
+	obj = out.pointer;
+	if (!obj || obj->type != ACPI_TYPE_BUFFER ||
+	    obj->buffer.length < 1) {
+		ret = -EINVAL;
+	} else if (obj->buffer.pointer[0] != 0) {
+		dev_warn(&g->wdev->dev,
+			 "lightbar mode=%u method %u rejected (ret=0x%02x)\n",
+			 g->lb_mode, method, obj->buffer.pointer[0]);
+		ret = -EINVAL;
+	}
+	kfree(out.pointer);
+	return ret;
+}
+
 /*
  * The PH16-71 lightbar is driven by WMBH method 20 (SetGamingKBBacklight)
  * with a 16-byte input buffer. Reverse-engineered from
@@ -317,47 +348,96 @@ static const struct attribute_group *venator_gaming_groups[] = {
  *   9  0x02
  *  10..15  0x00 padding
  */
-static int wmbh_set_lightbar(struct venator_gaming *g)
+static int wmbh_set_effect(struct venator_gaming *g)
 {
 	u8 in_buf[16] = {
 		g->lb_mode,
 		g->lb_speed,
-		g->lb_brightness,
+		/* Mode 0 shows the last zone colours, so "off" needs 0 here. */
+		g->lb_mode == LB_MODE_OFF ? 0 : g->lb_brightness,
 		0x00,
 		g->lb_dir,
 		g->lb_r, g->lb_g, g->lb_b,
 		0x03, 0x02,
 		0, 0, 0, 0, 0, 0
 	};
+
+	return lb_call(g, WMBH_SET_KB_BACKLIGHT, in_buf, sizeof(in_buf));
+}
+
+/* One solid colour per zone: switch the zones on, set the brightness, then
+ * colour them one by one. Acer switches black zones off instead; we keep them
+ * on and send black, so a later effect still finds every zone enabled.
+ */
+static int wmbh_set_zones(struct venator_gaming *g)
+{
+	u8 led[LB_LED_LEN] = {
+		LB_LED_SELECT, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x00, 0, 0
+	};
+	u8 bright[16] = { 0x00, 0x00, g->lb_brightness, [8] = 0x03, 0x02 };
+	int i, err;
+
+	for (i = 0; i < g->lb_zones; i++)
+		led[LB_LED_REAR] |= 1 << (2 * i);
+
+	err = lb_call(g, WMBH_SET_LED, led, sizeof(led));
+	if (err)
+		return err;
+	msleep(LB_CMD_GAP_MS);
+	err = lb_call(g, WMBH_SET_KB_BACKLIGHT, bright, sizeof(bright));
+
+	for (i = 0; !err && i < g->lb_zones; i++) {
+		const u8 *rgb = g->lb_zone_rgb[i];
+		u8 zone[8] = {
+			0x00, rgb[0], rgb[1], rgb[2], LB_TYPE_REAR, 1 << i, 0, 0
+		};
+
+		msleep(LB_CMD_GAP_MS);
+		err = lb_call(g, WMBH_SET_RGB_KB, zone, sizeof(zone));
+	}
+	return err;
+}
+
+/* Send the staged lightbar state to the firmware. */
+static int wmbh_set_lightbar(struct venator_gaming *g)
+{
+	int err;
+
+	/* Held across the whole zone sequence so writers can't interleave. */
+	mutex_lock(&g->lock);
+	if (g->lb_mode == LB_MODE_ZONES)
+		err = wmbh_set_zones(g);
+	else
+		err = wmbh_set_effect(g);
+	mutex_unlock(&g->lock);
+	return err;
+}
+
+/* Ask how many zones the rear bar has. Any failure or a reply layout we don't
+ * know (newer models answer with 16 bytes) means no per-zone support.
+ */
+static u8 wmbh_count_zones(struct venator_gaming *g)
+{
+	u8 in_buf[4] = { LB_LED_SELECT, 0, 0, 0 };
 	struct acpi_buffer in  = { sizeof(in_buf), in_buf };
 	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
 	union acpi_object *obj;
-	acpi_status status;
-	int ret = 0;
+	u8 zones = 0;
+	int i;
 
-	mutex_lock(&g->lock);
-	status = wmidev_evaluate_method(g->wdev, 0,
-					WMBH_SET_KB_BACKLIGHT, &in, &out);
-	mutex_unlock(&g->lock);
-
-	if (ACPI_FAILURE(status))
-		return -EIO;
+	if (ACPI_FAILURE(wmidev_evaluate_method(g->wdev, 0, WMBH_GET_LED,
+						&in, &out)))
+		return 0;
 
 	obj = out.pointer;
-	if (!obj || obj->type != ACPI_TYPE_BUFFER ||
-	    obj->buffer.length < 1) {
-		ret = -EINVAL;
-		goto done;
+	if (obj && obj->type == ACPI_TYPE_BUFFER &&
+	    obj->buffer.length == LB_LED_LEN && obj->buffer.pointer[0] == 0) {
+		for (i = 0; i < LB_MAX_ZONES; i++)
+			if (((obj->buffer.pointer[LB_LED_REAR] >> (2 * i)) & 3) != 3)
+				zones++;
 	}
-	if (obj->buffer.pointer[0] != 0) {
-		dev_warn(&g->wdev->dev,
-			 "lightbar mode=%u rejected (ret=0x%02x)\n",
-			 g->lb_mode, obj->buffer.pointer[0]);
-		ret = -EINVAL;
-	}
-done:
 	kfree(out.pointer);
-	return ret;
+	return zones;
 }
 
 /*
@@ -383,6 +463,7 @@ static const struct lb_mode_entry lb_modes_catalog[] = {
 	{LB_MODE_SCANNER,   "scanner"},
 	{LB_MODE_STROBE,    "strobe"},
 	{LB_MODE_STATIC,    "static"},
+	{LB_MODE_ZONES,     "zones"},
 };
 
 static const char *lb_name_for(u8 id)
@@ -439,15 +520,15 @@ static ssize_t lb_mode_store(struct device *dev,
 		return -EINVAL;
 
 	/* Accept either "wave" or "4" / "0xff" — be lenient. */
-	if (sscanf(buf, "%15s", name) == 1 && !lb_id_for(name, &id)) {
-		g->lb_mode = id;
-		return count;
+	if (sscanf(buf, "%15s", name) != 1 || lb_id_for(name, &id)) {
+		if (kstrtouint(buf, 0, &v) || v > 0xff || !lb_id_is_known(v))
+			return -EINVAL;
+		id = v;
 	}
-	if (kstrtouint(buf, 0, &v) == 0 && v <= 0xff && lb_id_is_known(v)) {
-		g->lb_mode = v;
-		return count;
-	}
-	return -EINVAL;
+	if (id == LB_MODE_ZONES && !g->lb_zones)
+		return -EOPNOTSUPP;
+	g->lb_mode = id;
+	return count;
 }
 static DEVICE_ATTR(mode, 0644, lb_mode_show, lb_mode_store);
 
@@ -583,6 +664,8 @@ static ssize_t lb_set_store(struct device *dev,
 		return -ERANGE;
 	if (!lb_id_is_known(mode))
 		return -EINVAL;
+	if (mode == LB_MODE_ZONES && !g->lb_zones)
+		return -EOPNOTSUPP;
 
 	g->lb_mode = mode;
 	g->lb_brightness = bright;
@@ -598,10 +681,13 @@ static DEVICE_ATTR(set, 0200, NULL, lb_set_store);
 static ssize_t lb_modes_show(struct device *dev,
 			     struct device_attribute *attr, char *buf)
 {
+	struct venator_gaming *g = dev_get_drvdata(dev);
 	int i;
 	ssize_t n = 0;
 
 	for (i = 0; i < ARRAY_SIZE(lb_modes_catalog); i++) {
+		if (lb_modes_catalog[i].id == LB_MODE_ZONES && !g->lb_zones)
+			continue;
 		n += sysfs_emit_at(buf, n, "0x%02x %s\n",
 				   lb_modes_catalog[i].id,
 				   lb_modes_catalog[i].name);
@@ -610,16 +696,66 @@ static ssize_t lb_modes_show(struct device *dev,
 }
 static DEVICE_ATTR(modes, 0444, lb_modes_show, NULL);
 
-/*
- * Per-zone colour (WMBH method 6 SetGamingRgbKb) WAS implemented here
- * but the firmware on PH16-71 rejects every call with FAIL_TO_GET_DATA
- * regardless of lightbar_id (1..4) or zone (1..8). Confirmed via
- * hardware probe + Wireshark of the OpenRGB SDK traffic from
- * PredatorSense — the Windows side sends the bytes too and the result
- * is the same (single colour applied to all three zones). Per-zone is
- * therefore not implemented; if a future chassis turns out to support
- * it, the path can be added here.
+static ssize_t zone_count_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct venator_gaming *g = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", g->lb_zones);
+}
+static DEVICE_ATTR_RO(zone_count);
+
+/* One "rrggbb" per zone, separated by spaces. Staged like the other
+ * attributes; shown once mode is "zones" and `apply` is written.
  */
+static ssize_t zone_colors_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct venator_gaming *g = dev_get_drvdata(dev);
+	ssize_t n = 0;
+	int i;
+
+	for (i = 0; i < g->lb_zones; i++)
+		n += sysfs_emit_at(buf, n, "%s%02x%02x%02x", i ? " " : "",
+				   g->lb_zone_rgb[i][0], g->lb_zone_rgb[i][1],
+				   g->lb_zone_rgb[i][2]);
+	n += sysfs_emit_at(buf, n, "\n");
+	return n;
+}
+
+static ssize_t zone_colors_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct venator_gaming *g = dev_get_drvdata(dev);
+	u8 rgb[LB_MAX_ZONES][3];
+	const char *p = buf;
+	unsigned int r, gr, b;
+	int i, len;
+
+	if (!g->lb_zones)
+		return -EOPNOTSUPP;
+
+	for (i = 0; i < g->lb_zones; i++) {
+		p += strspn(p, " ");
+		if (*p == '#')
+			p++;
+		len = strcspn(p, " \n");
+		if (len != 6 || strspn(p, "0123456789abcdefABCDEF") != 6 ||
+		    sscanf(p, "%2x%2x%2x", &r, &gr, &b) != 3)
+			return -EINVAL;
+		rgb[i][0] = r;
+		rgb[i][1] = gr;
+		rgb[i][2] = b;
+		p += len;
+	}
+	if (p[strspn(p, " \n")])
+		return -EINVAL;
+
+	memcpy(g->lb_zone_rgb, rgb, sizeof(rgb[0]) * g->lb_zones);
+	return count;
+}
+static DEVICE_ATTR_RW(zone_colors);
 
 static struct attribute *venator_lightbar_attrs[] = {
 	&dev_attr_mode.attr,
@@ -630,6 +766,8 @@ static struct attribute *venator_lightbar_attrs[] = {
 	&dev_attr_apply.attr,
 	&dev_attr_set.attr,
 	&dev_attr_modes.attr,
+	&dev_attr_zone_count.attr,
+	&dev_attr_zone_colors.attr,
 	NULL,
 };
 static const struct attribute_group venator_lightbar_group = {
@@ -645,7 +783,7 @@ static const struct attribute_group *venator_lightbar_groups[] = {
 static int venator_gaming_probe(struct wmi_device *wdev, const void *ctx)
 {
 	struct venator_gaming *g;
-	int err;
+	int i, err;
 
 	if (the_gaming) {
 		dev_warn(&wdev->dev,
@@ -665,6 +803,10 @@ static int venator_gaming_probe(struct wmi_device *wdev, const void *ctx)
 	g->lb_brightness = 100;
 	g->lb_dir        = 1;
 	g->lb_r = 0xff; g->lb_g = 0x00; g->lb_b = 0x00;
+
+	g->lb_zones = wmbh_count_zones(g);
+	for (i = 0; i < g->lb_zones; i++)
+		g->lb_zone_rgb[i][0] = 0xff;
 
 	if (!venator_class) {
 		err = -ENODEV;
@@ -694,7 +836,8 @@ static int venator_gaming_probe(struct wmi_device *wdev, const void *ctx)
 	dev_set_drvdata(&wdev->dev, g);
 	the_gaming = g;
 	dev_info(&wdev->dev,
-		 "venator: gaming + lightbar control online\n");
+		 "venator: gaming + lightbar control online (%u zones)\n",
+		 g->lb_zones);
 	return 0;
 
 out_free:

@@ -111,6 +111,9 @@ class HomeTabMixin:
             lbcol = lb.get("color", "") or ""
             if lbcol and not lbcol.startswith("#"):
                 lbcol = "#" + lbcol
+            if lb.get("mode") == "zones":
+                lbcol = " ".join("#" + c for c in
+                                 lb.get("zone_colors", "").split())
             self.query_one("#card_lightbar", Static).update(
                 f"[b]{lb.get('mode', '?')}[/]\n"
                 f"colour  [cyan]{lbcol or '—'}[/]\n"

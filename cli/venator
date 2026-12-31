@@ -351,7 +351,8 @@ def _snapshot_lightbar() -> dict | None:
     if not VENATOR_LIGHTBAR_DIR.exists():
         return None
     out: dict = {}
-    for attr in ("mode", "brightness", "speed", "direction", "color"):
+    for attr in ("mode", "brightness", "speed", "direction", "color",
+                 "zone_colors"):
         p = VENATOR_LIGHTBAR_DIR / attr
         if p.exists():
             try:
@@ -2297,6 +2298,9 @@ LB_MODE_IDS = {
     "scanner":   0x06,
     "strobe":    0x07,
     "static":    0xff,
+    # Not a firmware mode: the kernel module colours each zone separately,
+    # using the colours in its zone_colors attribute.
+    "zones":     0xfe,
 }
 LB_MODES = tuple(LB_MODE_IDS.keys())
 
@@ -2344,7 +2348,8 @@ def _write_lb(attr: str, value: str) -> None:
 
 def cmd_lightbar_status(_: argparse.Namespace) -> None:
     _require_lightbar()
-    for attr in ("mode", "brightness", "speed", "direction", "color"):
+    for attr in ("mode", "brightness", "speed", "direction", "color",
+                 "zone_colors"):
         p = _lb_path(attr)
         if p.exists():
             print(f"  {attr:11s} {_read_first_line(p)}")
@@ -2382,6 +2387,8 @@ def cmd_lightbar_color(args: argparse.Namespace) -> None:
     _require_lightbar()
     r, g, b = _hex_to_rgb(args.color)
     _write_lb("color", f"{r:02x}{g:02x}{b:02x}")
+    if _read_first_line(_lb_path("mode")) == "zones":
+        _write_lb("mode", "static")     # one colour for the whole bar
     _write_lb("apply", "1")
     _autosave_lightbar()
     print(f"lightbar color: #{r:02x}{g:02x}{b:02x}")
@@ -2426,6 +2433,8 @@ def cmd_lightbar_set(args: argparse.Namespace) -> None:
 
     if args.mode is not None:
         name = _validate_lb_mode(args.mode)
+    elif current_mode == "zones":
+        name = "static"                 # --color means the whole bar
     else:
         name = current_mode if current_mode in LB_MODE_IDS else "breathing"
     mode_id = LB_MODE_IDS[name]
@@ -2446,6 +2455,33 @@ def cmd_lightbar_set(args: argparse.Namespace) -> None:
     _autosave_lightbar()
     print(f"lightbar: mode={name} "
           f"color=#{r:02x}{g:02x}{b:02x} bright={bright} speed={speed}")
+
+
+def cmd_lightbar_zones(args: argparse.Namespace) -> None:
+    """A separate solid colour for each zone, left to right."""
+    _require_lightbar()
+    count = int(_read_first_line(_lb_path("zone_count")) or "0")
+    if count == 0:
+        die("per-zone colour isn't available: this lightbar doesn't report "
+            "zones, or the loaded kernel module is older than this CLI")
+    if len(args.colors) != count:
+        die(f"this lightbar has {count} zones; give {count} colours "
+            f"(got {len(args.colors)})")
+    zones = " ".join("%02x%02x%02x" % _hex_to_rgb(c) for c in args.colors)
+
+    bright = args.brightness
+    if bright is None:
+        # `off` can leave brightness at 0, which would look like a failure.
+        bright = int(_read_first_line(_lb_path("brightness")) or "0") or 100
+    if not 0 <= bright <= 255:
+        die("brightness must be 0..255")
+    speed = _read_first_line(_lb_path("speed")) or "5"
+    r, g, b = _hex_to_rgb(_read_first_line(_lb_path("color")) or "ff0000")
+
+    _write_lb("zone_colors", zones)
+    _write_lb("set", f"{LB_MODE_IDS['zones']} {bright} {speed} {r} {g} {b}")
+    _autosave_lightbar()
+    print(f"lightbar zones: {zones} bright={bright}")
 
 
 def cmd_lightbar_apply(_: argparse.Namespace) -> None:
@@ -2598,6 +2634,8 @@ def _apply_lightbar_section(lb: dict) -> None:
     except (ValueError, IndexError):
         r, g, b = 0xff, 0, 0
     try:
+        if mode_name == "zones" and lb.get("zone_colors"):
+            _write_lb("zone_colors", lb["zone_colors"])
         _write_lb("set", f"{mode_id} {bright} {speed} {r} {g} {b}")
         _autosave_lightbar()
     except SystemExit:
@@ -2639,6 +2677,8 @@ def cmd_unified_save(args: argparse.Namespace) -> None:
             "brightness": int(lb.get("brightness", "100")),
             "speed":      int(lb.get("speed", "5")),
         }
+        if lb.get("mode") == "zones":
+            lb_out["zone_colors"] = lb.get("zone_colors")
     else:
         lb_out = None
     theme = {
@@ -2746,6 +2786,9 @@ def _apply_unified_step(state: dict) -> None:
             except (ValueError, IndexError):
                 r, g, b = 0xff, 0, 0
             try:
+                if mode_name == "zones" and lb.get("zone_colors"):
+                    (VENATOR_LIGHTBAR_DIR / "zone_colors").write_text(
+                        lb["zone_colors"])
                 (VENATOR_LIGHTBAR_DIR / "set").write_text(
                     f"{mode_id} {bright} {speed} {r} {g} {b}")
             except OSError as e:
@@ -3234,6 +3277,9 @@ def _restore_lightbar_from_snap(snap: dict) -> None:
     last_err = None
     for attempt in range(10):
         try:
+            if mode_name == "zones" and lb.get("zone_colors"):
+                (VENATOR_LIGHTBAR_DIR / "zone_colors").write_text(
+                    lb["zone_colors"])
             target.write_text(payload)
             sys.stderr.write(f"lightbar restore: applied {payload}\n")
             return
@@ -3593,10 +3639,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="0..255 animation speed")
     lbset.set_defaults(func=cmd_lightbar_set)
 
-    # Per-zone colour was attempted via WMBH method 6 (SetGamingRgbKb)
-    # but the firmware on PH16-71 rejects every input combination we
-    # tested, so it is not exposed. If a future chassis turns out to
-    # support it, a `zone-color` subcommand can be added here.
+    lbz = lbs.add_parser(
+        "zones",
+        help="a separate solid colour for each zone, left to right")
+    lbz.add_argument("colors", nargs="+", metavar="RRGGBB",
+                     help="one hex colour per zone (3 on the PH16-71)")
+    lbz.add_argument("--brightness", type=int, help="0..255 brightness")
+    lbz.set_defaults(func=cmd_lightbar_zones)
 
     lba = lbs.add_parser(
         "anim",

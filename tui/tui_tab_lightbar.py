@@ -55,6 +55,19 @@ class LightbarTabMixin:
             with Horizontal(classes="btn-row"):
                 yield Button("Apply",      id="lb_apply",   variant="success")
                 yield Button("Refresh",    id="lb_refresh")
+        zones = self._lb_zone_colors()
+        if zones:
+            with Panel(title="◆ ZONES", variant="cyan"):
+                for i, colour in enumerate(zones, 1):
+                    with Horizontal(classes="row lb-row"):
+                        yield Label(f"Zone {i}:")
+                        yield Input(value=colour, id=f"lb_zone_{i}",
+                                    placeholder="RRGGBB", classes="lb-color")
+                        yield Button("◉", id=f"lb_zone_pick_{i}",
+                                     classes="icon-btn")
+                with Horizontal(classes="btn-row"):
+                    yield Button("Apply zones", id="lb_zones_apply",
+                                 variant="success")
         yield InfoButton(
             "Effects: breathing = single-colour fade, neon = full-bar "
             "colour cycle, rainbow = per-zone rotation, wave = sequential "
@@ -72,6 +85,10 @@ class LightbarTabMixin:
             self._refresh_lightbar(sync_inputs=True)
         elif bid == "lb_color_pick":
             self._lightbar_color_picker()
+        elif bid == "lb_zones_apply":
+            self._apply_lightbar_zones()
+        elif bid.startswith("lb_zone_pick_"):
+            self._lightbar_zone_picker(bid.removeprefix("lb_zone_pick_"))
         else:
             return False
         return True
@@ -105,6 +122,30 @@ class LightbarTabMixin:
             kw["mode"] = mode
         self._run_cli(lambda: self.client.set_lightbar(**kw))
         self.call_after_refresh(self._refresh_lightbar)
+
+    def _lb_zone_colors(self) -> list[str]:
+        """Current colour of each zone; empty without per-zone support."""
+        return self.client.get_lightbar().get("zone_colors", "").split()
+
+    def _apply_lightbar_zones(self) -> None:
+        colours = [self.query_one(f"#lb_zone_{i}", Input).value.strip()
+                   for i in range(1, len(self._lb_zone_colors()) + 1)]
+        # Off leaves brightness at 0, which would keep the zones dark.
+        bright = int(self.query_one("#lb_brightness", Slider).value) or 100
+        self._run_cli(lambda: self.client.set_lightbar_zones(colours, bright))
+        self.call_after_refresh(self._refresh_lightbar)
+
+    def _lightbar_zone_picker(self, zone: str) -> None:
+        field = self.query_one(f"#lb_zone_{zone}", Input)
+
+        def _cb(value: str | None) -> None:
+            if value is not None:
+                field.value = value.lstrip("#")
+                self._apply_lightbar_zones()
+
+        self.push_screen(
+            ColorPopup(field.value or "ff0000", title=f"Zone {zone} colour"),
+            _cb)
 
     def _lightbar_color_picker(self) -> None:
         """Open the colour popup. Uses push_screen+callback (not
@@ -144,14 +185,23 @@ class LightbarTabMixin:
                 return
             mode   = state.get("mode", "?")
             colour = state.get("color", "?")
+            shown  = f"#{colour}"
+            if mode == "zones":
+                shown = " ".join(f"#{c}" for c in
+                                 state.get("zone_colors", "").split())
             b      = state.get("brightness", "?")
             sp     = state.get("speed", "?")
             self.query_one("#lb_status", Static).update(
                 f"[dim]mode[/] [b cyan]{mode}[/]   ·   "
-                f"[dim]colour[/] [b]#{colour}[/]   ·   "
+                f"[dim]colour[/] [b]{shown}[/]   ·   "
                 f"[dim]bright[/] [b]{b}[/]   ·   "
                 f"[dim]speed[/] [b]{sp}[/]")
             if sync_inputs:
+                for i, c in enumerate(state.get("zone_colors", "").split(), 1):
+                    try:
+                        self.query_one(f"#lb_zone_{i}", Input).value = c
+                    except Exception:
+                        pass
                 try:
                     self.query_one("#lb_color", Input).value = colour
                 except Exception:
