@@ -405,14 +405,17 @@ the firmware ignores custom logos while it's off. Setting it with
 
 ```bash
 sudo venator boot-logo set ~/Pictures/logo.png
+venator boot-logo check logo.png                   # test it, no install
 venator boot-logo set logo.png --preview out.jpg   # convert only, no install
 venator boot-logo status
 sudo venator boot-logo reset                       # back to Acer's logo
 ```
 
-Images are converted to JPEG and shrunk to fit 40 % of the screen in each
-direction (1024×640 on a 2560×1600 panel). This needs ImageMagick. GIFs are
-installed unchanged. The logo is stored in `EFI/OEM/` on the EFI partition.
+Venator takes JPEG, PNG, BMP, WebP and GIF, and refuses damaged files,
+anything over 35 MB, GIFs with more than 120 frames, and images larger than
+40 % of the screen in either direction (1024×640 on a 2560×1600 panel). Add
+`--resize` to shrink an image that is too large. Everything is re-encoded
+before it is installed, which needs ImageMagick. The logo is stored in `EFI/OEM/` on the EFI partition.
 
 ### Unified keyboard + lightbar
 

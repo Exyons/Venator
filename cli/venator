@@ -2299,7 +2299,12 @@ DRM_DIR = Path("/sys/class/drm")
 ESP_MOUNTPOINTS = ("/boot", "/efi", "/boot/efi")
 ESP_PARTTYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 BOOT_LOGO_NAMES = ("AcerLogo.jpg", "AcerLogo.gif")
-BOOT_LOGO_MAX_BYTES = 35_000_000
+BOOT_LOGO_MAX_BYTES = 35_000_000        # Acer's limit
+BOOT_LOGO_MAX_FRAMES = 120              # ours: the firmware's isn't known
+BOOT_LOGO_FORMATS = {                   # first bytes -> ImageMagick reader
+    b"\xff\xd8\xff": "jpeg", b"\x89PNG\r\n\x1a\n": "png",
+    b"GIF87a": "gif", b"GIF89a": "gif", b"BM": "bmp",
+}
 
 
 def _boot_logo_supported(raw: bytes) -> bool:
@@ -2372,54 +2377,109 @@ def _find_esp(override: str | None) -> Path:
     return found[0]
 
 
-def _convert_boot_logo(src: Path, data: bytes, limit: tuple[int, int]
-                       ) -> bytes:
-    """Any image -> plain baseline JPEG inside the limit. Runs as the
-    invoking user, because it parses a file root shouldn't trust.
+def _boot_logo_magick(tool: str, args: list[str], data: bytes) -> bytes:
+    """Run ImageMagick on `data`. It runs as the invoking user, because root
+    shouldn't parse a file somebody else made.
     """
     as_user = {}
     if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
         as_user = {"user": int(os.environ["SUDO_UID"]),
                    "group": int(os.environ["SUDO_GID"]), "extra_groups": []}
+    limits = ["-limit", "memory", "1GiB", "-limit", "map", "1GiB",
+              "-limit", "disk", "1GiB"]
     try:
-        r = subprocess.run(
-            ["magick", "-[0]", "-auto-orient", "-background", "black",
-             "-flatten", "-resize", f"{limit[0]}x{limit[1]}>",
-             "-colorspace", "sRGB", "-type", "TrueColor", "-depth", "8",
-             "-strip", "-interlace", "none", "-sampling-factor", "4:2:0",
-             "-quality", "92", "jpg:-"],
-            input=data, capture_output=True, timeout=60, **as_user)
+        r = subprocess.run(["magick", *tool.split(), *limits, *args],
+                           input=data, capture_output=True, timeout=60,
+                           **as_user)
     except FileNotFoundError:
-        die("ImageMagick isn't installed. Install it, or pass a baseline "
-            f"JPEG or a GIF no larger than {limit[0]}x{limit[1]}")
+        die("boot logos need ImageMagick; install it and try again")
     except subprocess.TimeoutExpired:
-        die(f"converting {src} took too long")
-    if r.returncode != 0 or not r.stdout:
-        die(f"couldn't convert {src}: "
-            f"{r.stderr.decode(errors='replace').strip()[:300]}")
+        die("image refused: it takes too long to read")
+    err = r.stderr.decode(errors="replace").strip()
+    # A cut-off JPEG still exits with 0, so look at the warnings as well.
+    if r.returncode != 0 or not r.stdout or re.search(
+            r"premature|corrupt|truncat|insufficient|unexpected end", err, re.I):
+        reason = re.sub(r"\s*[`'@].*", "", err.split("\n")[0])
+        die("image refused: the file is damaged"
+            + (f" ({reason.removeprefix('magick: ')})" if reason else ""))
     return r.stdout
 
 
-def _prepare_boot_logo(src: Path, limit: tuple[int, int]
-                       ) -> tuple[bytes, str, int, int]:
+def _prepare_boot_logo(src: Path, limit: tuple[int, int], resize: bool
+                       ) -> tuple[bytes, str, int, int, int]:
+    """Check an image and re-encode it (GIFs as GIF, the rest as baseline
+    JPEG), so the firmware never sees the original bytes. Dies with the
+    reason if the image isn't usable. Returns data, extension, width, height
+    and the number of frames.
+    """
     try:
+        if not src.is_file():
+            die(f"{src} is not a file")
+        if src.stat().st_size > BOOT_LOGO_MAX_BYTES:
+            die(f"image refused: {src.stat().st_size / 1e6:.1f} MB; "
+                "the limit is 35 MB")
         data = src.read_bytes()
     except OSError as e:
         die(f"can't read {src}: {e.strerror}")
+    kind = next((v for k, v in BOOT_LOGO_FORMATS.items()
+                 if data.startswith(k)), None)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        kind = "webp"
+    if kind is None:
+        die("image refused: not a JPEG, PNG, GIF, BMP or WebP file")
+
+    # Sizes come from the headers, before anything is decoded.
+    sizes = [tuple(map(int, line.split())) for line in _boot_logo_magick(
+        "identify", ["-ping", "-format", "%w %h %W %H\n", f"{kind}:-"], data
+        ).decode().splitlines()]
+    frames = len(sizes) if kind == "gif" else 1
+    w = max(max(z[0], z[2]) for z in sizes)
+    h = max(max(z[1], z[3]) for z in sizes)
+    if frames > BOOT_LOGO_MAX_FRAMES:
+        die(f"image refused: {frames} frames; the limit is "
+            f"{BOOT_LOGO_MAX_FRAMES}")
+    too_big = w > limit[0] or h > limit[1]
+    if max(w, h) > 16384 or w * h * frames > 400_000_000:
+        die(f"image refused: {w}x{h} with {frames} frame(s) is too large, "
+            "even to shrink")
+    if too_big and not resize:
+        die(f"image refused: {w}x{h}; the limit on this screen is "
+            f"{limit[0]}x{limit[1]}. Add --resize to shrink it")
+
+    fit = ["-resize", f"{limit[0]}x{limit[1]}>"] if too_big else []
+    if kind == "gif":
+        args = ["gif:-", "-coalesce", "-background", "black", "-alpha",
+                "remove", *fit, "-strip", "gif:-"]
+    else:
+        args = [f"{kind}:-[0]", "-auto-orient", "-background", "black",
+                "-flatten", *fit, "-colorspace", "sRGB", "-type", "TrueColor",
+                "-depth", "8", "-strip", "-interlace", "none",
+                "-sampling-factor", "4:2:0", "-quality", "92", "jpg:-"]
+    data = _boot_logo_magick("", args, data)
     try:
         ext, w, h = _image_info(data)
-        ready = ext == "gif" or not shutil.which("magick")
-    except ValueError:
-        ready = False
-    if not ready:
-        data = _convert_boot_logo(src, data, limit)
-        ext, w, h = _image_info(data)
+    except ValueError as e:
+        die(f"image refused: converting it failed ({e})")
     if not (0 < w <= limit[0] and 0 < h <= limit[1]):
-        die(f"{src} is {w}x{h}; the limit on this screen is "
-            f"{limit[0]}x{limit[1]}")
+        die(f"image refused: {w}x{h} after rotating; the limit is "
+            f"{limit[0]}x{limit[1]}. Add --resize to shrink it")
     if len(data) > BOOT_LOGO_MAX_BYTES:
-        die(f"{src} is larger than 35 MB")
-    return data, ext, w, h
+        die(f"image refused: {len(data) / 1e6:.1f} MB after conversion; "
+            "the limit is 35 MB")
+    return data, ext, w, h, frames
+
+
+def _boot_logo_limit_or_die() -> tuple[int, int]:
+    limit = _boot_logo_limit()
+    if limit is None:
+        die("couldn't read the built-in screen's resolution")
+    return limit
+
+
+def cmd_boot_logo_check(args: argparse.Namespace) -> None:
+    data, ext, w, h, frames = _prepare_boot_logo(
+        Path(args.image), _boot_logo_limit_or_die(), args.resize)
+    print(f"OK: {ext} {w}x{h}, {frames} frame(s), {len(data) / 1e6:.2f} MB")
 
 
 def _boot_sound_note() -> None:
@@ -2456,14 +2516,16 @@ def cmd_boot_logo_status(args: argparse.Namespace) -> None:
 
 
 def cmd_boot_logo_set(args: argparse.Namespace) -> None:
-    limit = _boot_logo_limit()
-    if limit is None:
-        die("couldn't read the built-in screen's resolution")
-    data, ext, w, h = _prepare_boot_logo(Path(args.image), limit)
+    if args.preview and os.geteuid() == 0:
+        die("--preview only writes a normal file; run it without sudo")
+    data, ext, w, h, _ = _prepare_boot_logo(
+        Path(args.image), _boot_logo_limit_or_die(), args.resize)
     if args.preview:
         out = Path(args.preview)
-        out.write_bytes(data)
-        _chown_to_invoker(out)
+        try:
+            out.write_bytes(data)
+        except OSError as e:
+            die(f"can't write {out}: {e.strerror}")
         print(f"wrote {out} ({ext} {w}x{h}, {len(data)} bytes); "
               "nothing was installed")
         return
@@ -3820,10 +3882,16 @@ def build_parser() -> argparse.ArgumentParser:
     bls = bl.add_parser("status", help="show the installed logo and the limits")
     bls.set_defaults(func=cmd_boot_logo_status)
     blset = bl.add_parser("set", help="install an image as the boot logo (sudo)")
-    blset.add_argument("image", help="any image; GIFs are installed unchanged")
+    blset.add_argument("image", help="any image, including animated GIFs")
     blset.add_argument("--preview", metavar="FILE",
                        help="write the converted image to FILE and stop")
     blset.set_defaults(func=cmd_boot_logo_set)
+    blc = bl.add_parser("check", help="test an image without installing it")
+    blc.add_argument("image")
+    blc.set_defaults(func=cmd_boot_logo_check)
+    for q in (blset, blc):
+        q.add_argument("--resize", action="store_true",
+                       help="shrink an image that is too large")
     blr = bl.add_parser("reset", help="go back to Acer's logo (sudo)")
     blr.set_defaults(func=cmd_boot_logo_reset)
     for q in (bls, blset, blr):

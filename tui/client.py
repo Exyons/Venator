@@ -520,6 +520,11 @@ class PredatorSenseClient:
     def boot_logo_status(self) -> str:
         return self._run("boot-logo", "status").stdout.rstrip()
 
+    def boot_logo_check(self, image: str, *, resize: bool
+                        ) -> subprocess.CompletedProcess:
+        return self._run("boot-logo", "check", image,
+                         *(["--resize"] if resize else []), timeout=130)
+
     def boot_logo_sudo(self, *args: str) -> int:
         """Runs in the foreground so sudo can ask for a password."""
         rc = subprocess.run(["sudo", self.cli_path, "boot-logo", *args]
