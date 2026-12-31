@@ -92,13 +92,19 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 
 **Tested on:**
 
-| Device   | OS        | Kernel                    | BIOS |
-| -------- | --------- | ------------------------- | ---- |
-| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 |
-| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 |
-| PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 |
-| PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 |
-| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 |
+| Device   | OS        | Kernel                    | BIOS | Venator commit |
+| -------- | --------- | ------------------------- | ---- | -------------- |
+| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) |
+| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) |
+| PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 | [`63f4d08`](https://github.com/Exyons/Venator/commit/63f4d08) |
+| PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 | [`dc5d70c`](https://github.com/Exyons/Venator/commit/dc5d70c) |
+| PH16-71  | CachyOS   | `7.2.4-3-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+
+Each row covers Venator as it was at that commit. Features added later weren't
+part of that test.
 
 ## Requirements
 
