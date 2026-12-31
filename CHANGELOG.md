@@ -4,7 +4,7 @@ New features raise the second number (1.1). Fix-only releases add a third
 (1.0.1). Changes that break existing commands or saved profiles raise the
 first (2.0).
 
-## v1.1 (not released yet)
+## v1.1 (2026-12-31)
 
 ### Added
 - **A new terminal interface** for `venator tui`, written in Blood. Colours
