@@ -47,6 +47,7 @@ Input    { width: 28; }
 .lb-row Input  { padding: 0 1; margin-right: 2; }
 .lb-row Button { margin-left: 2; }
 .lb-color      { width: 12; }   /* RRGGBB + cursor + breathing room */
+.bl-path       { width: 1fr; }
 .lb-num        { width: 9; }    /* 3 digits + spinner padding */
 
 /* Tighter button row spacing — earlier rev had `padding: 1 0` on
@@ -69,6 +70,9 @@ Input    { width: 28; }
 .slider-row { height: 1; padding: 0 1; margin: 1 0 0 0; }
 .slider-row Label { width: 14; padding: 0; color: $foreground; }
 .slider-row Slider { width: 1fr; }
+
+.kb-dirs Label { width: 14; padding: 1 0 0 1; }
+.kb-dirs Button { width: 7; min-width: 7; margin-right: 1; }
 
 ButtonGrid { padding: 0 1; margin: 1 0 0 0; }
 ButtonGrid Button { margin-bottom: 0; }

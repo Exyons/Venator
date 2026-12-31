@@ -25,6 +25,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -72,6 +73,10 @@ BG_PID_FILE = RUNTIME_DIR / "background.pid"
 DEFAULT_PROFILE_NAME = "default"
 KEEPALIVE_INTERVAL_S = 30.0
 SCRIPT_PATH = str(Path(__file__).resolve())
+
+# Keep in step with MODULE_VERSION in kernel/venator-main.c and
+# PACKAGE_VERSION in kernel/dkms.conf.
+VERSION = "1.0"
 
 # --timeout default. 0 = no auto-limit (the natural behaviour for both
 # static and animation modes). Capped at 60 per the user-facing contract.
@@ -351,7 +356,8 @@ def _snapshot_lightbar() -> dict | None:
     if not VENATOR_LIGHTBAR_DIR.exists():
         return None
     out: dict = {}
-    for attr in ("mode", "brightness", "speed", "direction", "color"):
+    for attr in ("mode", "brightness", "speed", "direction", "color",
+                 "zone_colors"):
         p = VENATOR_LIGHTBAR_DIR / attr
         if p.exists():
             try:
@@ -398,6 +404,8 @@ def save_default(dev: Path, *, animation_name: str | None = None,
         "color":      read_text_attr(dev, "color"),
         "brightness": read_text_attr(dev, "brightness"),
         "effect_id":  read_text_attr(dev, "effect_id"),
+        "speed":      read_text_attr(dev, "speed"),
+        "direction":  read_text_attr(dev, "direction"),
         "timeout":    int(timeout),
     }
     if animation_name:
@@ -742,9 +750,9 @@ def _restore_static_default(dev: Path) -> None:
             write_bin_attr(dev, "frame", bytes.fromhex(fhex))
         except (ValueError, SystemExit):
             pass
-    for k in ("mode", "color", "brightness", "effect_id"):
+    for k in PROFILE_KEYS:
         v = snap.get(k)
-        if v:
+        if v and (dev / k).exists():
             try:
                 write_text_attr(dev, k, str(v))
             except SystemExit:
@@ -966,7 +974,7 @@ def cmd_status(_: argparse.Namespace) -> None:
                 print(f"  {k:18s} {v}")
     print()
     print("  control:")
-    for k in ("mode", "color", "brightness", "effect_id"):
+    for k in PROFILE_KEYS:
         v = read_text_attr(dev, k)
         print(f"    {k:16s} {v}")
 
@@ -1019,13 +1027,27 @@ def cmd_rgb_static(args: argparse.Namespace) -> None:
     start_keepalive(args.timeout)
 
 
+EFFECT_DIRECTIONS = ("right", "left", "up", "down",
+                     "clockwise", "anticlockwise")
+
+
 def cmd_rgb_effect(args: argparse.Namespace) -> None:
     if args.name not in MODES or args.name in ("off", "static", "perkey"):
         die(f"effect must be one of: "
             f"{' '.join(m for m in MODES if m not in ('off', 'static', 'perkey'))}")
-    stop_background()
     dev = find_device()
+    for attr in ("speed", "direction"):
+        if getattr(args, attr) is not None and not (dev / attr).exists():
+            die(f"the loaded kernel module is too old for --{attr}; "
+                "reinstall Venator and reload the module")
+    if args.direction is not None and args.name != "rainbow":
+        print(f"note: only 'rainbow' has a direction; it won't change "
+              f"{args.name!r}.", file=sys.stderr)
+    stop_background()
     write_text_attr(dev, "mode", args.name)
+    for attr in ("speed", "direction"):
+        if getattr(args, attr) is not None:
+            write_text_attr(dev, attr, str(getattr(args, attr)))
     if args.color is not None:
         if args.name not in COLOUR_MODES:
             print(f"note: {args.name!r} uses a hardcoded palette; "
@@ -1449,7 +1471,8 @@ def cmd_map_discover(args: argparse.Namespace) -> None:
 
 # -------------------------------------------------------------- profiles
 
-PROFILE_KEYS = ("mode", "color", "brightness", "effect_id")
+PROFILE_KEYS = ("mode", "color", "brightness", "effect_id",
+                "speed", "direction")
 
 
 # ---------------------------------------------------- power / thermal / battery
@@ -2115,6 +2138,7 @@ def _do_attach_ppd() -> None:
 VENATOR_BATTERY_DIR = Path("/sys/class/venator/battery0")
 VENATOR_GAMING_DIR = Path("/sys/class/venator/gaming0")
 VENATOR_LIGHTBAR_DIR = Path("/sys/class/venator/lightbar0")
+VENATOR_USB_CHARGING = Path("/sys/class/venator/usb0/off_charging")
 
 
 def _end_threshold_path() -> Path | None:
@@ -2135,6 +2159,19 @@ def _end_threshold_path() -> Path | None:
         if p.exists():
             return p
     return None
+
+
+def _battery_missing_hint() -> str:
+    """Explain why no charge-control sysfs is present. The usual cause is
+    mainline's acer_wmi_battery having claimed the battery WMI device
+    before venator, in which case loading venator alone changes nothing."""
+    if any(Path("/sys/bus/wmi/drivers/acer-wmi-battery").glob("79772EC5-*")):
+        return ("the kernel's acer_wmi_battery driver claimed the battery "
+                "before venator. Hand it over with:\n"
+                "    sudo rmmod acer_wmi_battery venator\n"
+                "    sudo modprobe venator")
+    return ("load the kernel half:\n"
+            "    sudo modprobe venator   # or `sudo make install`")
 
 
 def cmd_battery_info(_: argparse.Namespace) -> None:
@@ -2162,8 +2199,7 @@ def cmd_battery_info(_: argparse.Namespace) -> None:
                 print(f"  {f:34s} {_read_first_line(p)}")
     elif not (bat / "charge_control_end_threshold").exists():
         print()
-        print("  NOTE: no charge-control sysfs found. Load the kernel half:")
-        print("    sudo modprobe venator   # or `sudo make install`")
+        print(f"  NOTE: no charge-control sysfs found; {_battery_missing_hint()}")
         print("  Then re-run `venator battery info`.")
 
 
@@ -2171,11 +2207,11 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
     end_p = _end_threshold_path()
     if args.value is None:
         if end_p is None:
-            die("no charge-control sysfs present; reload venator")
+            die(f"no charge-control sysfs present; {_battery_missing_hint()}")
         print(_read_first_line(end_p))
         return
     if end_p is None:
-        die("no charge-control sysfs present; reload venator and retry")
+        die(f"no charge-control sysfs present; {_battery_missing_hint()}")
     v = args.value.strip().lower()
     if v in ("on", "enable", "enabled"):
         target = 80         # PH16-71 firmware-fixed cap
@@ -2205,6 +2241,31 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
               "PH16-71 only offers fixed 80% cap)", file=sys.stderr)
 
 
+def cmd_usb_charging(args: argparse.Namespace) -> None:
+    p = VENATOR_USB_CHARGING
+    if not p.exists():
+        die("USB charging control isn't available: the venator module isn't "
+            "loaded, is an older version, or doesn't recognise this "
+            "firmware's reply. `sudo dmesg | grep 'usb charging'` shows which")
+    try:
+        if args.value is not None:
+            target = args.value.strip().lower().removesuffix("%")
+            target = "0" if target == "off" else target
+            if target not in ("0", "10", "20", "30"):
+                die(f"expected off, 10, 20 or 30, got {args.value!r}")
+            p.write_text(target)
+        now = p.read_text().strip()
+    except PermissionError:
+        die(f"permission denied writing {p} (try sudo, or check the "
+            "venator group + udev rule)")
+    except OSError as e:
+        die(f"USB charging: {e.strerror}")
+    if args.value is not None and now != target:
+        die(f"the firmware accepted the change, but it still reads {now}")
+    print("USB charging while off: " + (
+        "off" if now == "0" else f"on, until the battery drops to {now}%"))
+
+
 # ---------------------------------------------------- misc (LCD overdrive, etc)
 #
 # Reverse-engineered from AcerAgentService.exe's per-feature transport
@@ -2213,10 +2274,11 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
 
 _MISC_ATTRS = {
     "lcd-overdrive": ("lcd_overdrive",
-                      "165 Hz LCD overdrive — sharper transitions at the "
+                      "LCD overdrive — sharper transitions at the "
                       "cost of slight overshoot ghosting."),
     "boot-sound":    ("boot_sound",
-                      "Acer chime at boot. Persists in firmware."),
+                      "Boot animation and sound. Set it in the BIOS menu: "
+                      "changes made here can be lost at the next boot."),
 }
 
 
@@ -2260,7 +2322,311 @@ def cmd_misc(args: argparse.Namespace) -> None:
             "venator group + udev rule)")
     except OSError as e:
         die(f"failed to set {args.feature}: {e}")
-    print(f"{args.feature}: {_read_first_line(p)}")
+    now = _read_first_line(p)
+    if now != target:
+        die(f"the firmware accepted the change, but {args.feature} still "
+            f"reads {now or 'nothing'}")
+    print(f"{args.feature}: {now}")
+    if args.feature == "boot-sound":
+        print("note: this can be lost at the next boot. If it is, change it "
+              "in the BIOS setup menu.")
+
+
+# ---------------------------------------------------- custom boot logo
+#
+# The firmware draws \EFI\OEM\AcerLogo.jpg (or .gif) from the EFI system
+# partition instead of its built-in logo, but only while the boot animation and
+# sound option is on. PredatorSense just copies the file there; no WMI call is
+# involved. Confirmed on a PH16-71 with BIOS 1.18.
+
+DMI_ACER_OEM = Path("/sys/firmware/dmi/entries/172-0/raw")
+BGRT_DIR = Path("/sys/firmware/acpi/bgrt")
+MOUNTS_FILE = Path("/proc/self/mounts")
+DRM_DIR = Path("/sys/class/drm")
+ESP_MOUNTPOINTS = ("/boot", "/efi", "/boot/efi")
+ESP_PARTTYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+BOOT_LOGO_NAMES = ("AcerLogo.jpg", "AcerLogo.gif")
+BOOT_LOGO_MAX_BYTES = 35_000_000        # Acer's limit
+BOOT_LOGO_MAX_FRAMES = 120              # ours: the firmware's isn't known
+BOOT_LOGO_FORMATS = {                   # first bytes -> ImageMagick reader
+    b"\xff\xd8\xff": "jpeg", b"\x89PNG\r\n\x1a\n": "png",
+    b"GIF87a": "gif", b"GIF89a": "gif", b"BM": "bmp",
+}
+
+
+def _boot_logo_supported(raw: bytes) -> bool:
+    """Acer's SMBIOS type 172: 4-byte header, 2-byte version, then 3-byte
+    entries (tag, u16 value). Tag 0x0D says whether custom logos work.
+    """
+    body = raw[6:raw[1]] if len(raw) > 6 and raw[0] == 172 else b""
+    return any(body[i] == 0x0d and int.from_bytes(body[i + 1:i + 3], "little")
+               for i in range(0, len(body) - 2, 3))
+
+
+def _boot_logo_limit() -> tuple[int, int] | None:
+    """Acer's limit: 40% of the built-in panel's width and height."""
+    for modes in sorted(DRM_DIR.glob("card*-eDP-*/modes")):
+        m = re.match(r"(\d+)x(\d+)", _read_first_line(modes))
+        if m:
+            return int(m[1]) * 2 // 5, int(m[2]) * 2 // 5
+    return None
+
+
+def _image_info(data: bytes) -> tuple[str, int, int]:
+    """(extension, width, height) of an image the firmware can draw.
+    Raises ValueError for everything else.
+    """
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) > 10:
+        return ("gif", int.from_bytes(data[6:8], "little"),
+                int.from_bytes(data[8:10], "little"))
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG or GIF")
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xff:
+            break
+        marker = data[i + 1]
+        if marker == 0xff:              # padding
+            i += 1
+            continue
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            if marker != 0xc0:
+                raise ValueError("not a baseline JPEG")
+            if data[i + 9] not in (1, 3):
+                raise ValueError("not an RGB or greyscale JPEG")
+            return ("jpg", int.from_bytes(data[i + 7:i + 9], "big"),
+                    int.from_bytes(data[i + 5:i + 7], "big"))
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    raise ValueError("damaged JPEG")
+
+
+def _find_esp(override: str | None) -> Path:
+    if override:
+        esp = Path(override)
+        if not (esp / "EFI").is_dir():
+            die(f"{esp} has no EFI folder, so it isn't the EFI partition")
+        return esp
+    found = []
+    for line in MOUNTS_FILE.read_text().splitlines():
+        dev, target, fstype = line.split()[:3]
+        if fstype != "vfat" or target not in ESP_MOUNTPOINTS:
+            continue
+        r = subprocess.run(["blkid", "-p", "-o", "value", "-s",
+                            "PART_ENTRY_TYPE", dev],
+                           capture_output=True, text=True)
+        if (r.stdout.strip() or ESP_PARTTYPE) == ESP_PARTTYPE \
+                and (Path(target) / "EFI").is_dir():
+            found.append(Path(target))
+    with_oem = [p for p in found if (p / "EFI" / "OEM").is_dir()]
+    found = with_oem or found
+    if len(found) != 1:
+        die("couldn't find the EFI partition; pass its mount point with --esp")
+    return found[0]
+
+
+def _boot_logo_magick(tool: str, args: list[str], data: bytes) -> bytes:
+    """Run ImageMagick on `data`. It runs as the invoking user, because root
+    shouldn't parse a file somebody else made.
+    """
+    as_user = {}
+    if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
+        as_user = {"user": int(os.environ["SUDO_UID"]),
+                   "group": int(os.environ["SUDO_GID"]), "extra_groups": []}
+    limits = ["-limit", "memory", "1GiB", "-limit", "map", "1GiB",
+              "-limit", "disk", "1GiB"]
+    try:
+        r = subprocess.run(["magick", *tool.split(), *limits, *args],
+                           input=data, capture_output=True, timeout=60,
+                           **as_user)
+    except FileNotFoundError:
+        die("boot logos need ImageMagick; install it and try again")
+    except subprocess.TimeoutExpired:
+        die("image refused: it takes too long to read")
+    err = r.stderr.decode(errors="replace").strip()
+    # A cut-off JPEG still exits with 0, so look at the warnings as well.
+    if r.returncode != 0 or not r.stdout or re.search(
+            r"premature|corrupt|truncat|insufficient|unexpected end", err, re.I):
+        reason = re.sub(r"\s*[`'@].*", "", err.split("\n")[0])
+        die("image refused: the file is damaged"
+            + (f" ({reason.removeprefix('magick: ')})" if reason else ""))
+    return r.stdout
+
+
+def _prepare_boot_logo(src: Path, limit: tuple[int, int], resize: bool
+                       ) -> tuple[bytes, str, int, int, int]:
+    """Check an image and re-encode it (GIFs as GIF, the rest as baseline
+    JPEG), so the firmware never sees the original bytes. Dies with the
+    reason if the image isn't usable. Returns data, extension, width, height
+    and the number of frames.
+    """
+    try:
+        if not src.is_file():
+            die(f"{src} is not a file")
+        if src.stat().st_size > BOOT_LOGO_MAX_BYTES:
+            die(f"image refused: {src.stat().st_size / 1e6:.1f} MB; "
+                "the limit is 35 MB")
+        data = src.read_bytes()
+    except OSError as e:
+        die(f"can't read {src}: {e.strerror}")
+    kind = next((v for k, v in BOOT_LOGO_FORMATS.items()
+                 if data.startswith(k)), None)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        kind = "webp"
+    if kind is None:
+        die("image refused: not a JPEG, PNG, GIF, BMP or WebP file")
+
+    # Sizes come from the headers, before anything is decoded.
+    sizes = [tuple(map(int, line.split())) for line in _boot_logo_magick(
+        "identify", ["-ping", "-format", "%w %h %W %H\n", f"{kind}:-"], data
+        ).decode().splitlines()]
+    frames = len(sizes) if kind == "gif" else 1
+    w = max(max(z[0], z[2]) for z in sizes)
+    h = max(max(z[1], z[3]) for z in sizes)
+    if frames > BOOT_LOGO_MAX_FRAMES:
+        die(f"image refused: {frames} frames; the limit is "
+            f"{BOOT_LOGO_MAX_FRAMES}")
+    too_big = w > limit[0] or h > limit[1]
+    if max(w, h) > 16384 or w * h * frames > 400_000_000:
+        die(f"image refused: {w}x{h} with {frames} frame(s) is too large, "
+            "even to shrink")
+    if too_big and not resize:
+        die(f"image refused: {w}x{h}; the limit on this screen is "
+            f"{limit[0]}x{limit[1]}. Add --resize to shrink it")
+
+    fit = ["-resize", f"{limit[0]}x{limit[1]}>"] if too_big else []
+    if kind == "gif":
+        args = ["gif:-", "-coalesce", "-background", "black", "-alpha",
+                "remove", *fit, "-strip", "gif:-"]
+    else:
+        args = [f"{kind}:-[0]", "-auto-orient", "-background", "black",
+                "-flatten", *fit, "-colorspace", "sRGB", "-type", "TrueColor",
+                "-depth", "8", "-strip", "-interlace", "none",
+                "-sampling-factor", "4:2:0", "-quality", "92", "jpg:-"]
+    data = _boot_logo_magick("", args, data)
+    try:
+        ext, w, h = _image_info(data)
+    except ValueError as e:
+        die(f"image refused: converting it failed ({e})")
+    if not (0 < w <= limit[0] and 0 < h <= limit[1]):
+        die(f"image refused: {w}x{h} after rotating; the limit is "
+            f"{limit[0]}x{limit[1]}. Add --resize to shrink it")
+    if len(data) > BOOT_LOGO_MAX_BYTES:
+        die(f"image refused: {len(data) / 1e6:.1f} MB after conversion; "
+            "the limit is 35 MB")
+    return data, ext, w, h, frames
+
+
+def _boot_logo_limit_or_die() -> tuple[int, int]:
+    limit = _boot_logo_limit()
+    if limit is None:
+        die("couldn't read the built-in screen's resolution")
+    return limit
+
+
+def cmd_boot_logo_check(args: argparse.Namespace) -> None:
+    data, ext, w, h, frames = _prepare_boot_logo(
+        Path(args.image), _boot_logo_limit_or_die(), args.resize)
+    print(f"OK: {ext} {w}x{h}, {frames} frame(s), {len(data) / 1e6:.2f} MB")
+
+
+def _boot_sound_note() -> None:
+    if _read_first_line(VENATOR_GAMING_DIR / "boot_sound") == "0":
+        print("note: the boot animation and sound option is off, so the "
+              "firmware will show\n      Acer's logo. Turn it on in the BIOS "
+              "setup menu.")
+
+
+def cmd_boot_logo_status(args: argparse.Namespace) -> None:
+    limit = _boot_logo_limit()
+    if limit:
+        print(f"  largest logo   {limit[0]}x{limit[1]}")
+    try:
+        head = (BGRT_DIR / "image").read_bytes()[:26]
+        print(f"  last boot drew {int.from_bytes(head[18:22], 'little')}x"
+              f"{abs(int.from_bytes(head[22:26], 'little', signed=True))}")
+    except OSError:
+        print("  last boot drew (not reported)")
+    if os.geteuid() != 0:
+        print("  installed      (run with sudo to check)")
+    else:
+        oem = _find_esp(args.esp) / "EFI" / "OEM"
+        names = [n for n in BOOT_LOGO_NAMES if (oem / n).is_file()]
+        print("  installed      "
+              + (", ".join(str(oem / n) for n in names) or "none (Acer's logo)"))
+        for n in names:
+            try:
+                ext, w, h = _image_info((oem / n).read_bytes())
+                print(f"                 {ext} {w}x{h}")
+            except ValueError as e:
+                print(f"                 unusable: {e}")
+    _boot_sound_note()
+
+
+def cmd_boot_logo_set(args: argparse.Namespace) -> None:
+    if args.preview and os.geteuid() == 0:
+        die("--preview only writes a normal file; run it without sudo")
+    data, ext, w, h, _ = _prepare_boot_logo(
+        Path(args.image), _boot_logo_limit_or_die(), args.resize)
+    if args.preview:
+        out = Path(args.preview)
+        try:
+            out.write_bytes(data)
+        except OSError as e:
+            die(f"can't write {out}: {e.strerror}")
+        print(f"wrote {out} ({ext} {w}x{h}, {len(data)} bytes); "
+              "nothing was installed")
+        return
+    if os.geteuid() != 0:
+        die("installing a boot logo needs root: sudo venator boot-logo set ...")
+    try:
+        supported = _boot_logo_supported(DMI_ACER_OEM.read_bytes())
+    except OSError:
+        supported = False
+    if not supported:
+        die("this firmware doesn't report custom boot logo support")
+
+    esp = _find_esp(args.esp)
+    oem = esp / "EFI" / "OEM"
+    dest, tmp = oem / f"AcerLogo.{ext}", oem / "AcerLogo.tmp"
+    if shutil.disk_usage(esp).free < len(data) + 1_000_000:
+        die(f"not enough free space on {esp}")
+    try:
+        oem.mkdir(exist_ok=True)
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if tmp.read_bytes() != data:
+            raise OSError("the written file doesn't match")
+        os.replace(tmp, dest)
+        for name in BOOT_LOGO_NAMES:    # the firmware should find only one
+            if name != dest.name:
+                (oem / name).unlink(missing_ok=True)
+        os.sync()
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        die(f"failed to install the logo in {oem}: {e}")
+    print(f"boot logo: {dest} ({w}x{h}, {len(data)} bytes)")
+    print("reboot to see it; undo with: sudo venator boot-logo reset")
+    _boot_sound_note()
+
+
+def cmd_boot_logo_reset(args: argparse.Namespace) -> None:
+    if os.geteuid() != 0:
+        die("needs root: sudo venator boot-logo reset")
+    oem = _find_esp(args.esp) / "EFI" / "OEM"
+    removed = []
+    for name in BOOT_LOGO_NAMES:
+        try:
+            (oem / name).unlink()
+            removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(f"failed to remove {oem / name}: {e}")
+    os.sync()
+    print(f"removed {', '.join(removed)}; Acer's logo returns on the next boot"
+          if removed else "no custom boot logo installed")
 
 
 # ---------------------------------------------------- lightbar (rear EC RGB)
@@ -2285,6 +2651,9 @@ LB_MODE_IDS = {
     "scanner":   0x06,
     "strobe":    0x07,
     "static":    0xff,
+    # Not a firmware mode: the kernel module colours each zone separately,
+    # using the colours in its zone_colors attribute.
+    "zones":     0xfe,
 }
 LB_MODES = tuple(LB_MODE_IDS.keys())
 
@@ -2332,7 +2701,8 @@ def _write_lb(attr: str, value: str) -> None:
 
 def cmd_lightbar_status(_: argparse.Namespace) -> None:
     _require_lightbar()
-    for attr in ("mode", "brightness", "speed", "direction", "color"):
+    for attr in ("mode", "brightness", "speed", "direction", "color",
+                 "zone_colors"):
         p = _lb_path(attr)
         if p.exists():
             print(f"  {attr:11s} {_read_first_line(p)}")
@@ -2370,6 +2740,8 @@ def cmd_lightbar_color(args: argparse.Namespace) -> None:
     _require_lightbar()
     r, g, b = _hex_to_rgb(args.color)
     _write_lb("color", f"{r:02x}{g:02x}{b:02x}")
+    if _read_first_line(_lb_path("mode")) == "zones":
+        _write_lb("mode", "static")     # one colour for the whole bar
     _write_lb("apply", "1")
     _autosave_lightbar()
     print(f"lightbar color: #{r:02x}{g:02x}{b:02x}")
@@ -2414,6 +2786,8 @@ def cmd_lightbar_set(args: argparse.Namespace) -> None:
 
     if args.mode is not None:
         name = _validate_lb_mode(args.mode)
+    elif current_mode == "zones":
+        name = "static"                 # --color means the whole bar
     else:
         name = current_mode if current_mode in LB_MODE_IDS else "breathing"
     mode_id = LB_MODE_IDS[name]
@@ -2434,6 +2808,33 @@ def cmd_lightbar_set(args: argparse.Namespace) -> None:
     _autosave_lightbar()
     print(f"lightbar: mode={name} "
           f"color=#{r:02x}{g:02x}{b:02x} bright={bright} speed={speed}")
+
+
+def cmd_lightbar_zones(args: argparse.Namespace) -> None:
+    """A separate solid colour for each zone, left to right."""
+    _require_lightbar()
+    count = int(_read_first_line(_lb_path("zone_count")) or "0")
+    if count == 0:
+        die("per-zone colour isn't available: this lightbar doesn't report "
+            "zones, or the loaded kernel module is older than this CLI")
+    if len(args.colors) != count:
+        die(f"this lightbar has {count} zones; give {count} colours "
+            f"(got {len(args.colors)})")
+    zones = " ".join("%02x%02x%02x" % _hex_to_rgb(c) for c in args.colors)
+
+    bright = args.brightness
+    if bright is None:
+        # `off` can leave brightness at 0, which would look like a failure.
+        bright = int(_read_first_line(_lb_path("brightness")) or "0") or 100
+    if not 0 <= bright <= 255:
+        die("brightness must be 0..255")
+    speed = _read_first_line(_lb_path("speed")) or "5"
+    r, g, b = _hex_to_rgb(_read_first_line(_lb_path("color")) or "ff0000")
+
+    _write_lb("zone_colors", zones)
+    _write_lb("set", f"{LB_MODE_IDS['zones']} {bright} {speed} {r} {g} {b}")
+    _autosave_lightbar()
+    print(f"lightbar zones: {zones} bright={bright}")
 
 
 def cmd_lightbar_apply(_: argparse.Namespace) -> None:
@@ -2586,6 +2987,8 @@ def _apply_lightbar_section(lb: dict) -> None:
     except (ValueError, IndexError):
         r, g, b = 0xff, 0, 0
     try:
+        if mode_name == "zones" and lb.get("zone_colors"):
+            _write_lb("zone_colors", lb["zone_colors"])
         _write_lb("set", f"{mode_id} {bright} {speed} {r} {g} {b}")
         _autosave_lightbar()
     except SystemExit:
@@ -2627,6 +3030,8 @@ def cmd_unified_save(args: argparse.Namespace) -> None:
             "brightness": int(lb.get("brightness", "100")),
             "speed":      int(lb.get("speed", "5")),
         }
+        if lb.get("mode") == "zones":
+            lb_out["zone_colors"] = lb.get("zone_colors")
     else:
         lb_out = None
     theme = {
@@ -2734,6 +3139,9 @@ def _apply_unified_step(state: dict) -> None:
             except (ValueError, IndexError):
                 r, g, b = 0xff, 0, 0
             try:
+                if mode_name == "zones" and lb.get("zone_colors"):
+                    (VENATOR_LIGHTBAR_DIR / "zone_colors").write_text(
+                        lb["zone_colors"])
                 (VENATOR_LIGHTBAR_DIR / "set").write_text(
                     f"{mode_id} {bright} {speed} {r} {g} {b}")
             except OSError as e:
@@ -3165,7 +3573,7 @@ def cmd_profile_load(args: argparse.Namespace) -> None:
             pass
     for k in PROFILE_KEYS:
         v = snap.get(k)
-        if v:
+        if v and (dev / k).exists():    # older modules lack speed/direction
             try:
                 write_text_attr(dev, k, str(v))
             except (PermissionError, OSError) as e:
@@ -3222,6 +3630,9 @@ def _restore_lightbar_from_snap(snap: dict) -> None:
     last_err = None
     for attempt in range(10):
         try:
+            if mode_name == "zones" and lb.get("zone_colors"):
+                (VENATOR_LIGHTBAR_DIR / "zone_colors").write_text(
+                    lb["zone_colors"])
             target.write_text(payload)
             sys.stderr.write(f"lightbar restore: applied {payload}\n")
             return
@@ -3263,6 +3674,10 @@ def cmd_profile_delete(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="venator")
+    module = _read_first_line(Path("/sys/module/venator/version"))
+    p.add_argument("--version", action="version",
+                   version=f"venator {VERSION} (kernel module "
+                           f"{module or 'not loaded'})")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="show device state").set_defaults(func=cmd_status)
@@ -3280,6 +3695,10 @@ def build_parser() -> argparse.ArgumentParser:
     re_.add_argument("name", help=f"one of: {' '.join(m for m in MODES if m not in ('off','static','perkey'))}")
     re_.add_argument("--color")
     re_.add_argument("--brightness", type=int)
+    re_.add_argument("--speed", type=int, choices=range(1, 10), metavar="1..9",
+                     help="9 is the fastest")
+    re_.add_argument("--direction", choices=EFFECT_DIRECTIONS,
+                     help="which way the rainbow moves (rainbow only)")
     _add_timeout_arg(re_)
     re_.set_defaults(func=cmd_rgb_effect)
 
@@ -3501,6 +3920,14 @@ def build_parser() -> argparse.ArgumentParser:
     bb.add_argument("name", nargs="?")
     bb.set_defaults(func=cmd_battery_behaviour)
 
+    usbc = sub.add_parser(
+        "usb-charging",
+        help="charge devices from the USB port while the laptop is off")
+    usbc.add_argument("value", nargs="?",
+                      help="off, or the battery %% to stop at: 10, 20 or 30 "
+                           "(omit to read the current setting)")
+    usbc.set_defaults(func=cmd_usb_charging)
+
     misc = sub.add_parser(
         "misc",
         help="LCD overdrive, boot sound, etc — gaming-misc toggles via WMBH "
@@ -3511,6 +3938,29 @@ def build_parser() -> argparse.ArgumentParser:
     misc.add_argument("value", nargs="?",
                       help="on/off (omit to read current state of one feature)")
     misc.set_defaults(func=cmd_misc)
+
+    # ---- custom boot logo ------------------------------------------
+    bl = sub.add_parser("boot-logo", help="replace the logo shown at power-on"
+                        ).add_subparsers(dest="bl_cmd", required=True)
+    bls = bl.add_parser("status", help="show the installed logo and the limits")
+    bls.set_defaults(func=cmd_boot_logo_status)
+    blset = bl.add_parser("set", help="install an image as the boot logo (sudo)")
+    blset.add_argument("image", help="any image, including animated GIFs")
+    blset.add_argument("--preview", metavar="FILE",
+                       help="write the converted image to FILE and stop")
+    blset.set_defaults(func=cmd_boot_logo_set)
+    blc = bl.add_parser("check", help="test an image without installing it")
+    blc.add_argument("image")
+    blc.set_defaults(func=cmd_boot_logo_check)
+    for q in (blset, blc):
+        q.add_argument("--resize", action="store_true",
+                       help="shrink an image that is too large")
+    blr = bl.add_parser("reset", help="go back to Acer's logo (sudo)")
+    blr.set_defaults(func=cmd_boot_logo_reset)
+    for q in (bls, blset, blr):
+        q.add_argument("--esp", metavar="DIR",
+                       help="where the EFI partition is mounted "
+                            "(default: found automatically)")
 
     # ---- lightbar (rear 3-zone EC RGB strip on PH16-71) ------------
     lb = sub.add_parser(
@@ -3581,10 +4031,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="0..255 animation speed")
     lbset.set_defaults(func=cmd_lightbar_set)
 
-    # Per-zone colour was attempted via WMBH method 6 (SetGamingRgbKb)
-    # but the firmware on PH16-71 rejects every input combination we
-    # tested, so it is not exposed. If a future chassis turns out to
-    # support it, a `zone-color` subcommand can be added here.
+    lbz = lbs.add_parser(
+        "zones",
+        help="a separate solid colour for each zone, left to right")
+    lbz.add_argument("colors", nargs="+", metavar="RRGGBB",
+                     help="one hex colour per zone (3 on the PH16-71)")
+    lbz.add_argument("--brightness", type=int, help="0..255 brightness")
+    lbz.set_defaults(func=cmd_lightbar_zones)
 
     lba = lbs.add_parser(
         "anim",

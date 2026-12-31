@@ -122,7 +122,6 @@ done
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root (sudo $0 ...)"
 
-VERSION=0.1.0
 PKG_NAME=venator
 KVER=$(uname -r)
 
@@ -420,6 +419,24 @@ EOF
         modprobe venator
         step "Module loaded"
     fi
+    claim_battery_wmi
+}
+
+# Mainline's acer_wmi_battery matches the same battery WMI device as venator,
+# and only one driver can hold it. If mainline got there first, take the device
+# over so battery0 shows up without a reboot. Call this once venator is loaded.
+# On later boots the softdep in venator-blacklist.conf keeps venator first.
+claim_battery_wmi() {
+    local dev
+    if lsmod | grep -q '^acer_wmi_battery'; then
+        step "Unloading acer_wmi_battery (it grabs the battery WMI device first)"
+        rmmod acer_wmi_battery || true
+    fi
+    for dev in /sys/bus/wmi/devices/79772EC5-04B1-4BFD-843C-61E7F77B6CC9*; do
+        if [ -e "$dev" ] && [ ! -e "$dev/driver" ]; then
+            echo "${dev##*/}" > /sys/bus/wmi/drivers_probe || true
+        fi
+    done
 }
 
 # ---------- kernel-install hook install --------------------------------------
@@ -470,6 +487,7 @@ install_kernel_hook() {
         "$KERNEL_SRC/venator-main.c" \
         "$KERNEL_SRC/venator-battery.c" \
         "$KERNEL_SRC/venator-gaming.c" \
+        "$KERNEL_SRC/venator-usb.c" \
         "$KERNEL_SRC/venator.h" \
         "$KERNEL_SRC/Makefile" \
         "/usr/src/${PKG_NAME}/"
@@ -518,6 +536,9 @@ install_kernel_hook() {
 appeared: the akmods cert at /etc/pki/akmods/certs/*.der may not be \
 enrolled in MOK. Run: sudo mokutil --import /etc/pki/akmods/certs/*.der \
 (then reboot to enroll). Or sign the module by hand — see README."
+    if lsmod | grep -q '^venator'; then
+        claim_battery_wmi
+    fi
 }
 
 # ---------- uninstall --------------------------------------------------------

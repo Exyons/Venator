@@ -6,10 +6,10 @@ laptops. It gives you full control of the per‑key RGB keyboard, the rear
 lightbar, power/thermal profiles, and battery health — from a CLI, a
 terminal UI, or systemd at login.
 
-> **Status:** actively developed and daily‑driven on a PH16‑71.
+> **Status:** v1.0 ([changelog](CHANGELOG.md)), daily‑driven on a PH16‑71.
 > Keyboard RGB, rear lightbar, power profiles (with AC/battery policy &
-> live switching), battery health limit, fans/thermals, profiles and
-> boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
+> live switching), battery health limit, USB charging while off, custom boot
+> logo, fans/thermals, profiles and boot‑restore all work today. See the [Roadmap](#roadmap) for what's next.
 
 ![tui-screenshot](./assets/tui.png)
 
@@ -52,7 +52,8 @@ terminal UI, or systemd at login.
 - **Per‑key painting by name** — paint `W,A,S,D` or `F1` directly once
   you've recorded a keymap.
 - **Rear lightbar** — all firmware effect modes including the
-  Wireshark‑recovered Static (Direct) mode, with colour/brightness/speed.
+  Wireshark‑recovered Static (Direct) mode, with colour/brightness/speed,
+  or a separate colour for each of the 3 zones.
 - **Unified mode** — drive keyboard *and* lightbar in lockstep from one
   theme or one synchronised animation.
 - **Power & thermal** — switch platform profiles (Eco/Quiet/Balanced/
@@ -64,6 +65,9 @@ terminal UI, or systemd at login.
   `power-profiles-daemon`, `tuned`, `auto-cpufreq`, `system76-power`,
   and `tlp`.
 - **Battery health** — 80 % charge cap and calibration cycle.
+- **USB charging while off** — charge a phone from the laptop when it's
+  shut down, down to a battery level you choose.
+- **Custom boot logo** — your own image at power‑on.
 - **Restore at login** — your last keyboard + lightbar scheme and the
   right power profile come back automatically.
 - **CLI + TUI, one brain** — the CLI and the Textual TUI drive the same
@@ -77,11 +81,12 @@ terminal UI, or systemd at login.
 | Component        | Status | Notes |
 |------------------|:------:|-------|
 | Keyboard RGB     | ✅ | Chicony MCU `04F2:0117`, USB‑HID FF02 vendor interface |
-| Rear lightbar    | ✅ | EC via `WMBH` AcerGamingFunction (method 20) |
+| Rear lightbar    | ✅ | EC via `WMBH` AcerGamingFunction (method 20), with a separate colour for each of the 3 zones |
 | Power profiles   | ✅ | mainline `acer-wmi` `platform_profile` |
 | Fans / temps     | ✅ | `acer` hwmon |
 | Battery limit    | ✅ | our kernel module (`WMBE`), with mainline fallback |
-| Per‑zone RGB     | 🚧 | works in Windows; no working Linux path found yet ([Roadmap](#roadmap)) |
+| USB charging while off | ✅ | our kernel module (`WMAA` APGeAction) |
+| Boot logo        | ✅ | image on the EFI partition, drawn by the firmware |
 
 Primary target is the **PH16‑71**. Other Predator/Helios models with the
 same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
@@ -89,15 +94,20 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 
 **Tested on:**
 
-| Device   | OS        | Kernel                    | BIOS |
-| -------- | --------- | ------------------------- | ---- |
-| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 |
-| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 |
-| PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 |
-| PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 |
-| PH16-71  | CachyOS   | `7.2.4-3-cachyos`         | 1.18 |
-| PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 |
-| PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 |
+| Device   | OS        | Kernel                    | BIOS | Tested version |
+| -------- | --------- | ------------------------- | ---- | -------------- |
+| PH16‑71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre‑release) |
+| PH16‑71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre‑release) |
+| PH16‑71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 | [`63f4d08`](https://github.com/Exyons/Venator/commit/63f4d08) |
+| PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 | [`dc5d70c`](https://github.com/Exyons/Venator/commit/dc5d70c) |
+| PH16-71  | CachyOS   | `7.2.4-3-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+
+Each row covers Venator as it was at that commit. Features added later weren't
+part of that test. The pre‑release rows were tested just before the first public
+commit.
 
 ## Requirements
 
@@ -290,8 +300,8 @@ Unified**. Every tab scrolls, the Power tab is split into power controls
 ```bash
 venator status                               # current state
 venator rgb static '#ff0000'                 # solid red
-venator rgb effect breathing --color '#00f'  # breathing blue
-venator rgb effect rainbow                   # hardware palette
+venator rgb effect breathing --color '#0000ff' # breathing blue
+venator rgb effect rainbow --speed 9 --direction left
 venator rgb fill '#ff00ff'                   # per-key buffer, all magenta
 venator rgb off
 venator brightness 200
@@ -390,11 +400,32 @@ a keymap (`venator map discover`). Full reference:
 ```bash
 venator lightbar status
 venator lightbar modes                       # list effect modes
-venator lightbar set static '#00ffcc' --brightness 150
+venator lightbar set --mode static --color 00ffcc --brightness 150
 venator lightbar mode breathing
+venator lightbar zones ff0000 00ff00 0000ff   # one colour per zone
 venator lightbar off
 venator lightbar wake                         # recover a stuck-off bar
 ```
+
+### Boot logo
+
+First turn on the boot animation and sound option in the BIOS setup menu;
+the firmware ignores custom logos while it's off. Setting it with
+`venator misc boot-sound on` didn't survive a reboot on BIOS 1.18.
+
+```bash
+sudo venator boot-logo set ~/Pictures/logo.png
+venator boot-logo check logo.png                   # test it, no install
+venator boot-logo set logo.png --preview out.jpg   # convert only, no install
+venator boot-logo status
+sudo venator boot-logo reset                       # back to Acer's logo
+```
+
+Venator takes JPEG, PNG, BMP, WebP and GIF, and refuses damaged files,
+anything over 35 MB, GIFs with more than 120 frames, and images larger than
+40 % of the screen in either direction (1024×640 on a 2560×1600 panel). Add
+`--resize` to shrink an image that is too large. Everything is re-encoded
+before it is installed, which needs ImageMagick. The logo is stored in `EFI/OEM/` on the EFI partition.
 
 ### Unified keyboard + lightbar
 
@@ -436,6 +467,17 @@ venator battery info
 venator battery limit 80          # cap charge at 80% (extends pack life)
 venator battery limit off         # back to 100%
 ```
+
+### USB charging while off
+
+```bash
+venator usb-charging              # show the current setting
+venator usb-charging 20           # on; stops when the battery drops to 20%
+venator usb-charging off
+```
+
+The firmware offers 10, 20 and 30%. Only one port does this: on the
+PH16‑71 it's on the right side, with a small battery logo beside it.
 
 ### Profiles & restore‑at‑login
 
@@ -481,7 +523,8 @@ path that the community modules (`Linuwu-Sense`,
 why those load cleanly but light nothing on this chassis. Commands are
 8‑byte HID feature reports; per‑key frames are 8×64‑byte interrupt‑OUT
 bursts (128 cells × `{0x00,R,G,B}`). The **rear lightbar** uses the EC
-via the `WMBH` WMI method, and **battery** via `WMBE`. The userspace
+via the `WMBH` WMI method, **battery** via `WMBE`, and **USB charging**
+via `WMAA`. The userspace
 sysfs ABI is documented in [`docs/sysfs.md`](docs/sysfs.md).
 
 ## Project layout
@@ -502,12 +545,7 @@ docs/            sysfs.md, INSTALL.md, MODELS.md
 
 Planned / wanted — contributions very welcome:
 
-1. **Custom boot logo** — replace the BIOS splash image.
-2. **USB powered‑off charging** — toggle charging the USB‑A port while
-   the laptop is asleep/off.
-3. **Per‑zone Lightbar RGB control** — works in Windows but no working Linux WMI
-   path has been found on the PH16‑71 yet.
-4. **Hosted documentation wiki** — move the deep docs to a browsable web
+1. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.
@@ -532,6 +570,16 @@ Also on the list: broader **model coverage**.
 - **Kernel headers missing:** `install.sh` aborts with a per-distro install
   hint. Install the headers for your *running* kernel (see
   [Dependencies](#dependencies)) and re-run.
+
+## Versions
+
+`venator --version` shows the installed version and the loaded kernel module's.
+If they differ, reload the module or reboot. Changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+For a release, update `VERSION` in `cli/venator`, `MODULE_VERSION` in
+`kernel/venator-main.c`, `PACKAGE_VERSION` in `kernel/dkms.conf` and the
+changelog, then tag the commit on `main` (`v1.0`, `v1.1`, …).
 
 ## Contributing
 

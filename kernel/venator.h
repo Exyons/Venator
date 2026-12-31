@@ -38,10 +38,18 @@
 #define OP_SET_COLOR            0x14
 #define OP_APPLY                0x08
 
-/* APPLY sub-fields: 0x08 SUB_APPLY EFF MODE_TAG BRIGHT SCOPE FLAG csum */
+/* APPLY sub-fields: 0x08 SUB_APPLY EFF PACE BRIGHT SCOPE DIR csum
+ *
+ * PACE is 10 - speed, so 1 is the fastest. DIR only matters to the rainbow
+ * wave. Both come from SetMode() in Acer's AcerUSBController.dll; its app
+ * offers speeds 1..9 for every animated effect.
+ */
 #define SUB_APPLY               0x02
-#define MODE_TAG                0x05    /* unknown semantic, always 0x05 in capture */
-#define FLAG_DEFAULT            0x01    /* probably "save to flash" -- always 0x01 */
+#define PACE_DEFAULT            0x05
+#define SPEED_MIN               1
+#define SPEED_MAX               9
+#define SPEED_DEFAULT           5
+#define DIR_DEFAULT             0x01    /* right */
 
 /* EFF byte (byte 2 of APPLY). Verified by EFF-fuzzing on PH16-71 against
  * the keyboard MCU itself. Many EFF bytes are aliases of these canonical
@@ -98,9 +106,15 @@ enum venator_mode {
 #define WMBE_GET_BATTERY_HEALTH 0x14
 #define WMBE_SET_BATTERY_HEALTH 0x15
 
-/* Function mask values (byte 1 of SET input / byte 1 of GET input). */
+/* Byte 1 of the GET input. Always 1; it is not a function mask. */
+#define WMBE_QUERY_STATUS      0x01
+
+/* Function mask values (byte 1 of SET input). */
 #define WMBE_FUNC_HEALTH       0x01      /* 80% charge cap */
 #define WMBE_FUNC_CALIBRATION  0x02      /* one-shot calibration run */
+
+/* WMI GUID for APGeAction (WMAA), used for USB charging while off. */
+#define VENATOR_APGE_GUID      "61EF69EA-865C-4BC3-A502-A0DEBA0CB531"
 
 /* --------------- gaming-misc (WMBH) bits ----------------------- */
 
@@ -116,8 +130,8 @@ enum venator_mode {
 
 /* WMBH method IDs (Arg1). Subset implemented today.
  */
-#define WMBH_SET_PROFILE_SETTING 0x08   /* in u64 out u32 */
-#define WMBH_GET_PROFILE_SETTING 0x09   /* in u32 out u64 */
+#define WMBH_SET_PROFILE         0x01   /* in u64 out u32 */
+#define WMBH_GET_PROFILE         0x03   /* in u32 out u64 */
 #define WMBH_SET_KB_BACKLIGHT    0x14   /* in UInt8Array (16B) out u32  --
                                          * despite the name, this method
                                          * drives the EC-attached lightbar
@@ -127,14 +141,24 @@ enum venator_mode {
 #define WMBH_SET_MISC_SETTING    0x16   /* in u64 out u32 */
 #define WMBH_GET_MISC_SETTING    0x17   /* in u32 out u64 */
 
-/* WMBH method 6 (SetGamingRgbKb) WAS the documented per-zone path but
- * the firmware on PH16-71 returns FAIL_TO_GET_DATA for every input
- * combination we've tested (verified vs. PredatorSense's actual
- * Wireshark traffic). Per-zone is not exposed on this chassis.
+/* Per-zone lightbar colour, as AcerECLightbarController.dll does it for
+ * SMBIOS type 172 versions 2.86..2.90 (PH16-71 is 2.89). Confirmed on
+ * hardware with BIOS 1.18.
  */
+#define WMBH_SET_LED             0x02   /* in 12B: switch zones on */
+#define WMBH_GET_LED             0x04   /* in u32 0x10, out 12B */
+#define WMBH_SET_RGB_KB          0x06   /* in 8B: colour of one zone */
+#define LB_LED_SELECT            0x10   /* byte 0 of the LED methods */
+#define LB_LED_LEN               12
+/* Byte for the rear bar: 2 bits per zone, 3 = zone doesn't exist. */
+#define LB_LED_REAR              9
+#define LB_TYPE_REAR             0x08   /* front 1, left 2, right 4 */
+#define LB_MAX_ZONES             4
+#define LB_CMD_GAP_MS            30     /* Acer sleeps this between calls */
 
 /* Feature indexes (byte 0 of the SET u64; byte 0 of the GET u32). */
-#define GP_INDEX_LCD_OVERDRIVE   0x10   /* via method 8/9 */
+#define GP_INDEX_LCD_OVERDRIVE   0x10   /* SET only, via method 1; the
+                                         * GET (method 3) takes 0 */
 #define GM_INDEX_BOOT_SOUND      0x02   /* via method 22/23 */
 
 /* PH16-71 lightbar effect IDs (byte 0 of the 16-byte SetGamingKBBacklight
@@ -154,10 +178,12 @@ enum venator_mode {
 #define LB_MODE_SCANNER    0x06
 #define LB_MODE_STROBE     0x07
 #define LB_MODE_STATIC     0xFF   /* "Direct" mode — solid colour */
+/* Ours, never sent to the firmware: one solid colour per zone. */
+#define LB_MODE_ZONES      0xFE
 
 /* Shared bits used by both halves of the module. The struct class is
  * created in venator.c init and reused by the battery + gaming
- * halves to hang /sys/class/venator/{battery0,gaming0} off it.
+ * halves to hang /sys/class/venator/{battery0,gaming0,usb0} off it.
  */
 struct class;
 extern struct class *venator_class;
@@ -167,5 +193,8 @@ void venator_battery_exit(void);
 
 int  venator_gaming_init(void);
 void venator_gaming_exit(void);
+
+int  venator_usb_init(void);
+void venator_usb_exit(void);
 
 #endif /* _VENATOR_H_ */

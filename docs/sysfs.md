@@ -12,6 +12,8 @@ All control writes are **staged** — they update the driver's pending state but
 | `color`      | rw | string  | Primary colour as `#RRGGBB` (or `RRGGBB`). Honoured by every mode that paints a single colour (everything except `off`, `rainbow`, `neon`, and `perkey`). Default `#ffffff`. |
 | `brightness` | rw | u8      | `0..255`. Default `200`. `0` is fully off regardless of `mode`. |
 | `effect_id`  | rw | u8      | `0..255`. **Escape hatch.** Write `0` (default) to use the mode's built-in EFF byte; write any other value to send it as the raw EFF byte in the next APPLY. Useful for reaching effect variants we haven't named (the keyboard has many EFF aliases that differ in speed / direction). |
+| `speed`      | rw | 1..9    | Effect speed, `9` = fastest. Default `5`. No effect on `off`, `static` and `perkey`. |
+| `direction`  | rw | string  | `right` (default), `left`, `up`, `down`, `clockwise` or `anticlockwise`. Only used by `rainbow`. |
 | `frame`      | rw | binary, 384 B | Per-key RGB buffer, 128 cells × 3 bytes `(R, G, B)`. Only sent to hardware when `mode == perkey`. Pre-allocated, can be partially written at any offset. |
 | `apply`      | wo | int     | Write `1` to push the current `mode` + `color` + `brightness` + (if `perkey`) `frame` to the hardware in a single transaction. Writing `0` is a no-op. |
 
@@ -48,7 +50,7 @@ direction). Use `effect_id`:
 cd /sys/class/venator/keyboard0
 echo '#ff0000' > color
 echo 200       > brightness
-echo static    > mode      # keeps MODE_TAG and SCOPE consistent
+echo static    > mode      # keeps SCOPE consistent
 echo 0x14      > effect_id # override -- send EFF=0x14 instead of 0x01
 echo 1         > apply
 # When you're done:
@@ -93,3 +95,31 @@ python3 -c "import sys; sys.stdout.buffer.write(bytes([0x00, 0xff, 0x00] * 128))
 echo perkey > mode
 echo 1      > apply
 ```
+
+## Lightbar zones: `/sys/class/venator/lightbar0/`
+
+| File          | Mode | Description |
+|---------------|------|-------------|
+| `zone_count`  | 0444 | Number of zones the firmware reports for the rear bar (3 on the PH16-71). `0` means no per-zone support. |
+| `zone_colors` | 0644 | One `RRGGBB` per zone, separated by spaces. Staged until `apply`. |
+
+The colours show when `mode` is `zones`:
+
+```bash
+echo "ff0000 00ff00 0000ff" > zone_colors
+echo 100   > brightness
+echo zones > mode
+echo 1     > apply
+```
+
+`zones` isn't a firmware effect. The module sends WMBH method 2 (switch the
+zones on), method 20 (brightness) and method 6 once per zone.
+
+## USB charging while off: `/sys/class/venator/usb0/`
+
+| Attribute      | Mode | Values |
+|----------------|:----:|--------|
+| `off_charging` |  RW  | `0` = off; `10`, `20` or `30` = on until the battery drops to that percentage |
+
+`usb0` only appears if the firmware's reply has the expected layout. The raw
+reply is logged when the module loads.

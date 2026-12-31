@@ -128,6 +128,12 @@ class PredatorSenseClient:
         s = self._read_text("effect_id", "0")
         try:    return int(s)
         except: return 0
+    def get_effect_speed(self) -> int | None:
+        """1..9, or None if the loaded module doesn't have the setting."""
+        s = self._read_text("speed")
+        return int(s) if s.isdigit() else None
+    def get_effect_direction(self) -> str:
+        return self._read_text("direction")
     def get_frame(self) -> bytes:
         # Driver returns 384 bytes (128 * 3 RGB).
         return self._read_bin("frame")
@@ -162,9 +168,14 @@ class PredatorSenseClient:
         return self._run(*args)
 
     def rgb_effect(self, name: str, *, hex_color: str | None = None,
-                   brightness: int | None = None, timeout: int = 0
+                   brightness: int | None = None, timeout: int = 0,
+                   speed: int | None = None, direction: str | None = None
                    ) -> subprocess.CompletedProcess:
         args = ["rgb", "effect", name, "--timeout", str(timeout)]
+        if speed is not None:
+            args += ["--speed", str(speed)]
+        if direction is not None:
+            args += ["--direction", direction]
         if hex_color is not None:
             args += ["--color", hex_color]
         if brightness is not None:
@@ -464,6 +475,20 @@ class PredatorSenseClient:
         return subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr="")
 
+    # ---- USB charging while the laptop is off
+
+    USB_CHARGING = Path("/sys/class/venator/usb0/off_charging")
+
+    def get_usb_charging(self) -> int | None:
+        """0 = off, 10/20/30 = battery % it stops at, None = unavailable."""
+        try:
+            return int(self.USB_CHARGING.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def set_usb_charging(self, percent: int) -> subprocess.CompletedProcess:
+        return self._run("usb-charging", str(percent) if percent else "off")
+
     # ---- lightbar (rear EC RGB strip)
 
     LIGHTBAR_DIR = Path("/sys/class/venator/lightbar0")
@@ -476,7 +501,8 @@ class PredatorSenseClient:
     def get_lightbar(self) -> dict:
         """Read the kernel's cached lightbar state."""
         out = {}
-        for attr in ("mode", "brightness", "speed", "direction", "color"):
+        for attr in ("mode", "brightness", "speed", "direction", "color",
+                     "zone_count", "zone_colors"):
             p = self.LIGHTBAR_DIR / attr
             if p.exists():
                 try:
@@ -505,8 +531,31 @@ class PredatorSenseClient:
             args += ["--speed", str(int(speed))]
         return self._run(*args)
 
+    def set_lightbar_zones(self, colors: list[str], brightness: int
+                           ) -> subprocess.CompletedProcess:
+        return self._run("lightbar", "zones",
+                         *[c.lstrip("#") for c in colors],
+                         "--brightness", str(int(brightness)))
+
     def lightbar_off(self) -> subprocess.CompletedProcess:
         return self._run("lightbar", "off")
+
+    # ---- boot logo
+
+    def boot_logo_status(self) -> str:
+        return self._run("boot-logo", "status").stdout.rstrip()
+
+    def boot_logo_check(self, image: str, *, resize: bool
+                        ) -> subprocess.CompletedProcess:
+        return self._run("boot-logo", "check", image,
+                         *(["--resize"] if resize else []), timeout=130)
+
+    def boot_logo_sudo(self, *args: str) -> int:
+        """Runs in the foreground so sudo can ask for a password."""
+        rc = subprocess.run(["sudo", self.cli_path, "boot-logo", *args]
+                            ).returncode
+        input("\nPress Enter to go back to Venator ")
+        return rc
 
     # ---- animations + designs catalogue (read filesystem, no CLI)
 

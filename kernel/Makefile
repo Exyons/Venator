@@ -4,7 +4,7 @@
 
 obj-m += venator.o
 venator-objs := venator-main.o venator-battery.o \
-                       venator-gaming.o
+                       venator-gaming.o venator-usb.o
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 PWD  := $(shell pwd)
