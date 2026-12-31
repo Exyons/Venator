@@ -128,6 +128,12 @@ class PredatorSenseClient:
         s = self._read_text("effect_id", "0")
         try:    return int(s)
         except: return 0
+    def get_effect_speed(self) -> int | None:
+        """1..9, or None if the loaded module doesn't have the setting."""
+        s = self._read_text("speed")
+        return int(s) if s.isdigit() else None
+    def get_effect_direction(self) -> str:
+        return self._read_text("direction")
     def get_frame(self) -> bytes:
         # Driver returns 384 bytes (128 * 3 RGB).
         return self._read_bin("frame")
@@ -162,9 +168,14 @@ class PredatorSenseClient:
         return self._run(*args)
 
     def rgb_effect(self, name: str, *, hex_color: str | None = None,
-                   brightness: int | None = None, timeout: int = 0
+                   brightness: int | None = None, timeout: int = 0,
+                   speed: int | None = None, direction: str | None = None
                    ) -> subprocess.CompletedProcess:
         args = ["rgb", "effect", name, "--timeout", str(timeout)]
+        if speed is not None:
+            args += ["--speed", str(speed)]
+        if direction is not None:
+            args += ["--direction", direction]
         if hex_color is not None:
             args += ["--color", hex_color]
         if brightness is not None:

@@ -291,8 +291,8 @@ Unified**. Every tab scrolls, the Power tab is split into power controls
 ```bash
 venator status                               # current state
 venator rgb static '#ff0000'                 # solid red
-venator rgb effect breathing --color '#00f'  # breathing blue
-venator rgb effect rainbow                   # hardware palette
+venator rgb effect breathing --color '#0000ff' # breathing blue
+venator rgb effect rainbow --speed 9 --direction left
 venator rgb fill '#ff00ff'                   # per-key buffer, all magenta
 venator rgb off
 venator brightness 200

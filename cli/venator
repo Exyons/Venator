@@ -400,6 +400,8 @@ def save_default(dev: Path, *, animation_name: str | None = None,
         "color":      read_text_attr(dev, "color"),
         "brightness": read_text_attr(dev, "brightness"),
         "effect_id":  read_text_attr(dev, "effect_id"),
+        "speed":      read_text_attr(dev, "speed"),
+        "direction":  read_text_attr(dev, "direction"),
         "timeout":    int(timeout),
     }
     if animation_name:
@@ -744,9 +746,9 @@ def _restore_static_default(dev: Path) -> None:
             write_bin_attr(dev, "frame", bytes.fromhex(fhex))
         except (ValueError, SystemExit):
             pass
-    for k in ("mode", "color", "brightness", "effect_id"):
+    for k in PROFILE_KEYS:
         v = snap.get(k)
-        if v:
+        if v and (dev / k).exists():
             try:
                 write_text_attr(dev, k, str(v))
             except SystemExit:
@@ -968,7 +970,7 @@ def cmd_status(_: argparse.Namespace) -> None:
                 print(f"  {k:18s} {v}")
     print()
     print("  control:")
-    for k in ("mode", "color", "brightness", "effect_id"):
+    for k in PROFILE_KEYS:
         v = read_text_attr(dev, k)
         print(f"    {k:16s} {v}")
 
@@ -1021,13 +1023,27 @@ def cmd_rgb_static(args: argparse.Namespace) -> None:
     start_keepalive(args.timeout)
 
 
+EFFECT_DIRECTIONS = ("right", "left", "up", "down",
+                     "clockwise", "anticlockwise")
+
+
 def cmd_rgb_effect(args: argparse.Namespace) -> None:
     if args.name not in MODES or args.name in ("off", "static", "perkey"):
         die(f"effect must be one of: "
             f"{' '.join(m for m in MODES if m not in ('off', 'static', 'perkey'))}")
-    stop_background()
     dev = find_device()
+    for attr in ("speed", "direction"):
+        if getattr(args, attr) is not None and not (dev / attr).exists():
+            die(f"the loaded kernel module is too old for --{attr}; "
+                "reinstall Venator and reload the module")
+    if args.direction is not None and args.name != "rainbow":
+        print(f"note: only 'rainbow' has a direction; it won't change "
+              f"{args.name!r}.", file=sys.stderr)
+    stop_background()
     write_text_attr(dev, "mode", args.name)
+    for attr in ("speed", "direction"):
+        if getattr(args, attr) is not None:
+            write_text_attr(dev, attr, str(getattr(args, attr)))
     if args.color is not None:
         if args.name not in COLOUR_MODES:
             print(f"note: {args.name!r} uses a hardcoded palette; "
@@ -1451,7 +1467,8 @@ def cmd_map_discover(args: argparse.Namespace) -> None:
 
 # -------------------------------------------------------------- profiles
 
-PROFILE_KEYS = ("mode", "color", "brightness", "effect_id")
+PROFILE_KEYS = ("mode", "color", "brightness", "effect_id",
+                "speed", "direction")
 
 
 # ---------------------------------------------------- power / thermal / battery
@@ -3552,7 +3569,7 @@ def cmd_profile_load(args: argparse.Namespace) -> None:
             pass
     for k in PROFILE_KEYS:
         v = snap.get(k)
-        if v:
+        if v and (dev / k).exists():    # older modules lack speed/direction
             try:
                 write_text_attr(dev, k, str(v))
             except (PermissionError, OSError) as e:
@@ -3670,6 +3687,10 @@ def build_parser() -> argparse.ArgumentParser:
     re_.add_argument("name", help=f"one of: {' '.join(m for m in MODES if m not in ('off','static','perkey'))}")
     re_.add_argument("--color")
     re_.add_argument("--brightness", type=int)
+    re_.add_argument("--speed", type=int, choices=range(1, 10), metavar="1..9",
+                     help="9 is the fastest")
+    re_.add_argument("--direction", choices=EFFECT_DIRECTIONS,
+                     help="which way the rainbow moves (rainbow only)")
     _add_timeout_arg(re_)
     re_.set_defaults(func=cmd_rgb_effect)
 

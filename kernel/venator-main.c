@@ -43,6 +43,8 @@ struct venator_kbd {
 	u8                       r, g, b;
 	u8                       brightness;
 	u8                       effect_id_override;     /* 0 = use mode default; else raw EFF byte */
+	u8                       speed;                  /* SPEED_MIN..SPEED_MAX, 9 = fastest */
+	u8                       direction;              /* DIR byte: index into the names below + 1 */
 	u8                       frame[VENATOR_FRAME_RGB_LEN];
 
 	/* Persistent transfer buffers (kmalloc'd for DMA safety). */
@@ -72,6 +74,11 @@ static const char * const venator_mode_names[PMODE__COUNT] = {
 	[PMODE_METEOR]    = "meteor",
 	[PMODE_AURA]      = "aura",
 	[PMODE_PERKEY]    = "perkey",
+};
+
+/* In wire order: the DIR byte is the index + 1. */
+static const char * const venator_direction_names[] = {
+	"right", "left", "up", "down", "clockwise", "anticlockwise",
 };
 
 /* ---- wire protocol ---------------------------------------------------- */
@@ -159,9 +166,9 @@ static int venator_apply_locked(struct venator_kbd *kbd)
 		if (ret)
 			return ret;
 		return venator_send_cmd(kbd, OP_APPLY, SUB_APPLY,
-					 EFF_PERKEY, MODE_TAG,
+					 EFF_PERKEY, PACE_DEFAULT,
 					 kbd->brightness,
-					 SCOPE_PERKEY, FLAG_DEFAULT);
+					 SCOPE_PERKEY, DIR_DEFAULT);
 	}
 
 	ret = venator_send_cmd(kbd, OP_MODE_ZONE, 0, 0, 0, 0, 0, 0);
@@ -170,8 +177,8 @@ static int venator_apply_locked(struct venator_kbd *kbd)
 
 	if (kbd->mode == PMODE_OFF) {
 		return venator_send_cmd(kbd, OP_APPLY, SUB_APPLY,
-					 EFF_STATIC, MODE_TAG, 0,
-					 SCOPE_ZONE, FLAG_DEFAULT);
+					 EFF_STATIC, PACE_DEFAULT, 0,
+					 SCOPE_ZONE, DIR_DEFAULT);
 	}
 
 	/* SET_COLOR: 0x14 00 00 R G B 00 csum.
@@ -216,9 +223,14 @@ static int venator_apply_locked(struct venator_kbd *kbd)
 	if (kbd->effect_id_override)
 		eff = kbd->effect_id_override;
 
+	/* Acer only offers a direction for the rainbow wave; the other
+	 * effects always get the default.
+	 */
 	return venator_send_cmd(kbd, OP_APPLY, SUB_APPLY,
-				 eff, MODE_TAG, kbd->brightness,
-				 SCOPE_ZONE, FLAG_DEFAULT);
+				 eff, 10 - kbd->speed, kbd->brightness,
+				 SCOPE_ZONE,
+				 eff == EFF_RAINBOW ? kbd->direction
+						    : DIR_DEFAULT);
 }
 
 /* ---- sysfs control attrs --------------------------------------------- */
@@ -346,6 +358,60 @@ static ssize_t effect_id_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(effect_id);
 
+static ssize_t speed_show(struct device *dev, struct device_attribute *attr,
+			  char *buf)
+{
+	struct venator_kbd *kbd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", kbd->speed);
+}
+
+static ssize_t speed_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct venator_kbd *kbd = dev_get_drvdata(dev);
+	unsigned int v;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &v);
+	if (ret)
+		return ret;
+	if (v < SPEED_MIN || v > SPEED_MAX)
+		return -ERANGE;
+
+	mutex_lock(&kbd->lock);
+	kbd->speed = v;
+	mutex_unlock(&kbd->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(speed);
+
+static ssize_t direction_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct venator_kbd *kbd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n",
+			  venator_direction_names[kbd->direction - 1]);
+}
+
+static ssize_t direction_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct venator_kbd *kbd = dev_get_drvdata(dev);
+	int i = sysfs_match_string(venator_direction_names, buf);
+
+	if (i < 0)
+		return i;
+
+	mutex_lock(&kbd->lock);
+	kbd->direction = i + 1;
+	mutex_unlock(&kbd->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(direction);
+
 static ssize_t apply_store(struct device *dev, struct device_attribute *attr,
 			   const char *buf, size_t count)
 {
@@ -406,6 +472,8 @@ static struct attribute *venator_control_attrs[] = {
 	&dev_attr_color.attr,
 	&dev_attr_brightness.attr,
 	&dev_attr_effect_id.attr,
+	&dev_attr_speed.attr,
+	&dev_attr_direction.attr,
 	&dev_attr_apply.attr,
 	NULL,
 };
@@ -543,6 +611,8 @@ static int venator_probe(struct hid_device *hdev,
 	kbd->mode      = PMODE_STATIC;
 	kbd->r = kbd->g = kbd->b = 0xFF;        /* white */
 	kbd->brightness = 200;
+	kbd->speed     = SPEED_DEFAULT;
+	kbd->direction = DIR_DEFAULT;
 
 	kbd->cmd_buf   = devm_kzalloc(&hdev->dev, VENATOR_CMD_BUF_LEN,
 				      GFP_KERNEL);

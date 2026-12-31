@@ -38,10 +38,18 @@
 #define OP_SET_COLOR            0x14
 #define OP_APPLY                0x08
 
-/* APPLY sub-fields: 0x08 SUB_APPLY EFF MODE_TAG BRIGHT SCOPE FLAG csum */
+/* APPLY sub-fields: 0x08 SUB_APPLY EFF PACE BRIGHT SCOPE DIR csum
+ *
+ * PACE is 10 - speed, so 1 is the fastest. DIR only matters to the rainbow
+ * wave. Both come from SetMode() in Acer's AcerUSBController.dll; its app
+ * offers speeds 1..9 for every animated effect.
+ */
 #define SUB_APPLY               0x02
-#define MODE_TAG                0x05    /* unknown semantic, always 0x05 in capture */
-#define FLAG_DEFAULT            0x01    /* probably "save to flash" -- always 0x01 */
+#define PACE_DEFAULT            0x05
+#define SPEED_MIN               1
+#define SPEED_MAX               9
+#define SPEED_DEFAULT           5
+#define DIR_DEFAULT             0x01    /* right */
 
 /* EFF byte (byte 2 of APPLY). Verified by EFF-fuzzing on PH16-71 against
  * the keyboard MCU itself. Many EFF bytes are aliases of these canonical

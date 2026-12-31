@@ -29,6 +29,9 @@ class KeyboardTabMixin:
     COLOR_EFFECTS = {"static", "breathing", "snake", "ripple",
                      "pulse", "meteor", "aura"}
 
+    DIRECTIONS = (("left", "←"), ("right", "→"), ("up", "↑"), ("down", "↓"),
+                  ("clockwise", "↻"), ("anticlockwise", "↺"))
+
     # Debounce window for the global Brightness / Timeout inputs. Timeout
     # has no global sysfs (it's a per-command CLI flag) so we cache it in
     # `last_timeout` for the next effect.
@@ -85,6 +88,15 @@ class KeyboardTabMixin:
                          id="effect_static",
                          variant="success")
             yield Button("LEDs Off", id="btn_off", variant="error")
+        speed = self.client.get_effect_speed()
+        if speed is not None:
+            with Horizontal(classes="slider-row"):
+                yield Label("Speed:")
+                yield Slider(speed, min=1, max=9, step=1, id="kb_speed")
+            with Horizontal(classes="btn-row kb-dirs"):
+                yield Label("Rainbow:")
+                for name, icon in self.DIRECTIONS:
+                    yield Button(icon, id=f"kbdir_{name}", tooltip=name)
         modes = [m for m in self.client.available_modes()
                  if m not in ("off", "static", "perkey")]
         yield ButtonGrid(*[
@@ -182,6 +194,9 @@ class KeyboardTabMixin:
         elif bid == "effect_static":
             # "Solid" — Static mode with a colour picked from the popup.
             self._apply_static()
+        elif bid.startswith("kbdir_"):
+            self._run_effect("rainbow", None,
+                             direction=bid.removeprefix("kbdir_"))
         elif bid.startswith("effect_"):
             self._apply_effect(bid.removeprefix("effect_"))
         elif bid.startswith("design_"):
@@ -248,6 +263,24 @@ class KeyboardTabMixin:
             self._brightness_debounce.stop()
         self._brightness_debounce = self.set_timer(
             self.DEBOUNCE_S, self._commit_brightness)
+
+    def _kb_speed_changed(self) -> None:
+        if self._speed_debounce is not None:
+            self._speed_debounce.stop()
+        self._speed_debounce = self.set_timer(
+            self.DEBOUNCE_S, self._commit_speed)
+
+    def _commit_speed(self) -> None:
+        """Re-run the current effect at the new speed. With no effect
+        running, the slider is just used by the next one."""
+        mode = self.client.get_mode()
+        if (mode not in ("off", "static", "perkey")
+                and self.client.get_effect_speed() != self._kb_speed_value()):
+            self._run_effect(mode, None)
+
+    def _kb_speed_value(self) -> int | None:
+        found = self.query("#kb_speed")
+        return int(found.first(Slider).value) if found else None
 
     def _commit_brightness(self) -> None:
         val = self._kb_brightness_value()
@@ -330,11 +363,14 @@ class KeyboardTabMixin:
         else:
             self._run_effect(mode, self.last_color)
 
-    def _run_effect(self, mode: str, col: str | None) -> None:
+    def _run_effect(self, mode: str, col: str | None,
+                    direction: str | None = None) -> None:
         b = self._kb_brightness_value()
+        speed = self._kb_speed_value()
         t = self._int_or("kb_timeout",     0)
         self._run_cli(lambda: self.client.rgb_effect(
             mode, hex_color=col, brightness=b, timeout=t,
+            speed=speed, direction=direction,
         ))
 
     def _apply_design(self, name: str) -> None:

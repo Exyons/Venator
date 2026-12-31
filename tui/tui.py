@@ -147,6 +147,7 @@ class PredatorSenseApp(
         # We keep one Timer reference per input; on each keystroke we
         # cancel + reschedule so a flurry of typing only writes once.
         self._brightness_debounce = None
+        self._speed_debounce = None
         self._timeout_debounce    = None
 
     def compose(self) -> ComposeResult:
@@ -262,6 +263,8 @@ class PredatorSenseApp(
         # ignored here.
         if event.slider.id == "kb_brightness":
             self._kb_brightness_changed()
+        elif event.slider.id == "kb_speed":
+            self._kb_speed_changed()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
