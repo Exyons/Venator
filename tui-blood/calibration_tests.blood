@@ -74,3 +74,29 @@ test "calibration says when it can't start" {
     let t = screen_of(at_screen(s, .Battery, 110, 45), 110, 45)
     assert t.contains("Connect the charger first")
 }
+
+test "the calibration curve has no big steps in any theme" {
+    let parts: [str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    for (theme, _) in THEMES {
+        for s in [machine(), calibrating("Discharging", 43), calibrating("Charging", 43)] {
+            let a = at_screen(s, .Battery, 126, 40)
+            a.prefs.theme = theme
+            let t = screen_of(a, 126, 40)
+            let at = canvas_at(t, TAG_CURVE)
+            let (w, h) = (at.w.to_u64(), at.h.to_u64())
+            assert h >= 4
+            let marks: Vec<u64> = []
+            for m in cal_places(a.cal_stage(), a.hw.battery.percent ?? 0, a.cal_origin()) { marks.push(std.num.min(w - 1, (m * w.to_f32()).to_u64())) }
+            for x in 0..w {
+                if marks.contains(x) { continue }
+                let high: u64 = 0
+                for y in 0..h {
+                    let text = terminal.cell_text(t.rt.grid, at.x.to_u64() + x, at.y.to_u64() + y)
+                    for i in 1u64..9 { if text == parts[i] { high += i } }
+                }
+                let wanted = cal_level((x.to_f32() + 0.5) / w.to_f32(), a.cal_origin()) / 100.0 * (h * 8).to_f32()
+                assert std.f32.abs(high.to_f32() - std.num.max(wanted, 1.0)) < 1.0
+            }
+        }
+    }
+}

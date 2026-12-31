@@ -7,7 +7,9 @@
 #   1. Builds it from tui-blood/ if the user has Blood 0.0.28, as that user,
 #      never as root.
 #   2. Otherwise downloads the ready-made program of this version from GitHub
-#      and installs it only if its SHA-256 checksum matches.
+#      and installs it only if its SHA-256 checksum is the one in
+#      packaging/venator-tui.sha256. That file is part of the source, so a
+#      changed download can't bring its own checksum.
 #
 # If neither works, the rest of Venator still installs, so this never fails.
 # Blood itself is never installed.
@@ -70,8 +72,10 @@ build() {
 }
 
 fetch() { # NAME
+    local only='=https'
+    [ -z "${VENATOR_TUI_URL:-}" ] || only='=https,file'
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp/$1" "$url/$1" 2>/dev/null
+        curl -fsSL --proto "$only" --proto-redir =https --connect-timeout 10 --max-time 120 -o "$tmp/$1" "$url/$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
         wget -q --timeout=30 --tries=1 -O "$tmp/$1" "$url/$1"
     else
@@ -85,14 +89,18 @@ download() {
         warn "The ready-made interface needs a 64-bit Intel or AMD processor."
         return 1
     fi
+    wanted=$(awk -v version="v$version" '$2 == version { print $1; exit }' "$root/packaging/venator-tui.sha256" 2>/dev/null)
+    if [ -z "$wanted" ]; then
+        warn "There is no ready-made interface for v$version yet."
+        return 1
+    fi
     step "Downloading the interface for v$version"
-    if ! fetch "$ASSET" || ! fetch SHA256SUMS; then
+    if ! fetch "$ASSET"; then
         warn "Couldn't download the interface for v$version."
         return 1
     fi
-    wanted=$(awk -v name="$ASSET" '$2 == name || $2 == "*" name { print $1; exit }' "$tmp/SHA256SUMS")
     got=$(sha256sum "$tmp/$ASSET" | cut -d' ' -f1)
-    if [ -z "$wanted" ] || [ "$wanted" != "$got" ]; then
+    if [ "$wanted" != "$got" ]; then
         warn "The downloaded interface has a wrong checksum. It was not installed."
         return 1
     fi

@@ -15,7 +15,9 @@ program() { printf '#!/bin/sh\necho "venator-tui %s"\n# %s\n' "$1" "$2"; }
 release() { # NAME TEXT: a folder like a release has
     mkdir -p "$work/$1"
     program "$version" "$2" >"$work/$1/venator-tui-x86_64"
-    (cd "$work/$1" && sha256sum venator-tui-x86_64 >SHA256SUMS)
+}
+expect() { # NAME [VERSION]: this release's program is the one the source knows
+    echo "$(sha256sum <"$work/$1/venator-tui-x86_64" | cut -d' ' -f1)  v${2:-$version}" >"$work/src/packaging/venator-tui.sha256"
 }
 compiler() { # HOME VERSION COMMANDS: a stand-in for Blood
     mkdir -p "$work/$1/.blood/bin"
@@ -24,7 +26,7 @@ compiler() { # HOME VERSION COMMANDS: a stand-in for Blood
 }
 # install HOME RELEASE ROOT [COMMAND...]; the source is a copy, so a build
 # made here before isn't replaced.
-mkdir -p "$work/src/tui-blood"; cp -r cli "$work/src/"; cp -r packaging "$work/src/"
+mkdir -p "$work/src/tui-blood"; cp -r Makefile cli packaging systemd tui udev modules-load.d "$work/src/"
 run() {
     local home=$1 from=$2 root=$3; shift 3
     env -u SUDO_USER HOME="$work/$home" PATH="${STUBS:-}/usr/bin:/bin" DESTDIR="$work/$root" PREFIX=/usr/local \
@@ -33,20 +35,24 @@ run() {
 is() { tail -n1 "$work/$1/usr/local/lib/venator/venator-tui" 2>/dev/null; }
 left() { find "$work/$1" -type f 2>/dev/null | wc -l; }
 
-release good downloaded
+release good downloaded; expect good
 mkdir -p "$work/none"
 run none good a; ok "a download with the right checksum: status" $? 0
 ok "it is installed" "$(is a)" "# downloaded"
 ok "it can be run" "$(stat -c %a "$work/a/usr/local/lib/venator/venator-tui")" 755
 ok "nothing else is left there" "$(left a)" 1
 
-release bad changed; echo "# more" >>"$work/bad/venator-tui-x86_64"
+# Whoever changes the program can change a checksum beside it too.
+release bad changed; (cd "$work/bad" && sha256sum venator-tui-x86_64 >SHA256SUMS)
 run none bad b; ok "a wrong checksum: status" $? 0
 ok "it is not installed" "$(left b)" 0
 ok "it says so" "$(grep -c 'checksum' "$work/out")" 1
 
-release unlisted other; echo "0000  something-else" >"$work/unlisted/SHA256SUMS"
-run none unlisted c; ok "a file without a checksum is not installed" "$(left c)" 0
+expect good 0.9
+run none good c; ok "a checksum of another version doesn't count" "$(left c)" 0
+rm "$work/src/packaging/venator-tui.sha256"
+run none good c; ok "without a checksum nothing is installed" "$(left c)" 0
+expect good
 
 run none missing d; ok "no Blood and no download: status" $? 0
 ok "it says that the old interface stays" "$(grep -c 'previous Python interface' "$work/out")" 1
@@ -55,8 +61,9 @@ ok "nothing is left behind" "$(left d)" 0
 run none missing a; ok "a failed update keeps what was there" "$(is a)" "# downloaded"
 
 mkdir -p "$work/broken"; printf '#!/bin/sh\nexit 1\n' >"$work/broken/venator-tui-x86_64"
-(cd "$work/broken" && sha256sum venator-tui-x86_64 >SHA256SUMS)
+expect broken
 run none broken e; ok "a program that doesn't run here is not installed" "$(left e)" 0
+expect good
 
 program "$version" built >"$work/built"; chmod +x "$work/built"
 compiler has 0.0.28 "cp '$work/built' \"\$2\"; id -un >'$work/builder'"
@@ -86,7 +93,7 @@ else
 fi
 
 # The Makefile, into a folder.
-make -s install DESTDIR="$work/m" HOME="$work/none" VENATOR_TUI_URL="file://$work/good" >"$work/out" 2>&1
+make -s -C "$work/src" install DESTDIR="$work/m" HOME="$work/none" VENATOR_TUI_URL="file://$work/good" >"$work/out" 2>&1
 ok "make install: status" $? 0
 ok "make install has the interface" "$(is m)" "# downloaded"
 ok "and the command" "$([ -x "$work/m/usr/local/bin/venator" ] && echo yes)" yes

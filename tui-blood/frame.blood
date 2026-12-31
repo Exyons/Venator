@@ -132,7 +132,8 @@ pub fn mode_rgb(raw: str, theme: ThemeKind) -> Rgb {
         "performance" => Rgb { r: 168, g: 112, b: 255 },
         _ => Rgb { r: 244, g: 245, b: 248 },
     }
-    readable(c, ground_rgb(theme))
+    // Lists are on `raised`, which is always the lighter one.
+    readable(c, tones(theme).raised)
 }
 
 /// The same for text and chips. The terminal's own colours are used if the

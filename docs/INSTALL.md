@@ -147,7 +147,8 @@ The terminal UI (`venator tui`) comes from `packaging/install-tui.sh`:
 - With Blood 0.0.28 in `~/.blood`, it is built from source as your user, never
   as root.
 - Otherwise it is downloaded from this version's GitHub release and installed
-  only if its SHA-256 checksum matches. It needs glibc 2.34 or newer.
+  only if its SHA-256 checksum is the one in `packaging/venator-tui.sha256`. It
+  needs glibc 2.34 or newer.
 - If neither works, everything else still installs and `venator tui` starts the
   previous Python version, which needs `python3-textual`.
 

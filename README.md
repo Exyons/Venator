@@ -174,7 +174,7 @@ run `sudo ./install.sh`. On **any other distro**, run `sudo ./install.sh
 
 The terminal UI is downloaded ready‑made from this version's
 [release](https://github.com/Exyons/Venator/releases) and installed only if its
-checksum matches. If you have [Blood](https://github.com/anomalyco/blood)
+checksum matches the one in this repository. If you have [Blood](https://github.com/anomalyco/blood)
 0.0.28, it is built from source instead. If neither works, the rest still
 installs, and `venator tui` starts the previous Python version.
 
@@ -620,11 +620,12 @@ For a release:
 1. Update `VERSION` in `cli/venator` and `tui-blood/settings.blood`, `version`
    in `tui-blood/package.blood`, `MODULE_VERSION` in `kernel/venator-main.c`,
    `PACKAGE_VERSION` in `kernel/dkms.conf` and the changelog.
-2. Run `./packaging/build-release.sh`. It needs Blood 0.0.28 and builds the
-   terminal UI in `dist/`.
+2. Run `./packaging/build-release.sh`. It needs Blood 0.0.28, builds the
+   terminal UI in `dist/` and writes its checksum to
+   `packaging/venator-tui.sha256`. Commit that file.
 3. Tag the commit on `main` (`v1.0`, `v1.1`, …) and publish a GitHub release
-   for that tag with both files from `dist/`. Until then the installer can't
-   download the terminal UI for that version.
+   for that tag with `dist/venator-tui-x86_64` from that same run. Until then
+   the installer can't download the terminal UI for that version.
 
 ## Contributing
 

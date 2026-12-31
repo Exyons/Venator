@@ -58,6 +58,18 @@ pub fn App.cal_origin(a: App) -> u8 {
     }
 }
 
+/// `c` closer to `full`, only as far as needed for a part of a character on
+/// `ground`. A closer colour could only fill whole characters, as big steps.
+priv fn lifted(c: Rgb, full: Rgb, ground: Rgb) -> Rgb {
+    let by: u32 = 0
+    while by <= 256 {
+        let shade = mix(c, full, by)
+        if far_apart(shade, ground) { return shade }
+        by += 16
+    }
+    readable(full, ground)
+}
+
 priv fn paint_curve(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
     let w = area.w.to_u64()
     if w == 0 || h == 0 { return }
@@ -67,22 +79,28 @@ priv fn paint_curve(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: termi
     let (ground, around) = (ground_rgb(a.prefs.theme), ground_of(a.prefs.theme))
     let marks: Vec<u64> = []
     for t in cal_places(stage, a.hw.battery.percent ?? 0, from) { marks.push(std.num.min(w - 1, (t * w.to_f32()).to_u64())) }
+    // What is behind is bright, what is still to come is greyish.
+    let light: u32 = if stage == .Idle { 205 } else { 256 }
+    let grey = Rgb { r: 128, g: 132, b: 144 }
+    let shades: Vec<Rgb> = []
+    for colour in [charge_colour(100), Rgb { r: 240, g: 180, b: 60 }] {
+        for row in 0..h { shades.push(lifted(mix(ground, mix(colour, BLACK, row.to_u32() * 40 / h.to_u32()), light), colour, ground)) }
+        let later = mix(colour, grey, 170)
+        for _ in 0..h { shades.push(lifted(mix(ground, later, 150), later, ground)) }
+    }
     for x in 0..w {
         let t = (x.to_f32() + 0.5) / w.to_f32()
         let high = std.num.max(1, std.f32.round(cal_level(t, from) / 100.0 * (h * 8).to_f32()).to_u64())
         let draining = t * 3.0 >= 1.0 && t * 3.0 < 2.0
-        let colour = if draining { Rgb { r: 240, g: 180, b: 60 } } else { charge_colour(100) }
-        // What is behind is bright, what is still to come isn't.
-        let light: u32 = if stage == .Idle { 205 } else if stage != .Either && x < marks[0] { 256 } else { 80 }
+        let later = stage != .Idle && (stage == .Either || x >= marks[0])
+        let kind: u64 = (if draining { 2u64 } else { 0 }) + (if later { 1u64 } else { 0 })
         let mark = marks.contains(x)
         for row in 0..h {
             let y = top + row.to_i64()
             if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
             let up = h - 1 - row
             let part = if high > up * 8 { std.num.min(8, high - up * 8) } else { 0 }
-            let shade = mix(ground, mix(colour, BLACK, (h - 1 - up).to_u32() * 40 / h.to_u32()), light)
-            // Too close to the background for a part of a cell.
-            if part > 0 && part < 8 && !mark && !far_apart(shade, ground) { part = if part >= 4 { 8 } else { 0 } }
+            let shade = shades[kind * h + row]
             let front = if !mark { ink(shade) } else if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(tones(a.prefs.theme).fg) }
             let _ = terminal.put_str(mut g, area.x.to_u64() + x, y.to_u64(), blocks[part], plain(front, around, 0))
         }

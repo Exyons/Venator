@@ -345,3 +345,13 @@ test "the terminal's white is never used for text, which a light one would hide"
     let c = Chip { key: "a", label: "Quiet", on: false, action: .Help, tint: mode_ink("quiet", .Terminal) }
     assert chip_ink(p, c, false).raw() == p.fg.raw()
 }
+
+test "the power modes can be read in the lists of every theme" {
+    for (theme, _) in THEMES {
+        for raw in ["low-power", "quiet", "balanced", "balanced-performance", "performance"] {
+            assert contrast(mode_rgb(raw, theme), tones(theme).raised) >= 4.5
+            assert contrast(mode_rgb(raw, theme), ground_rgb(theme)) >= 4.5
+        }
+        assert contrast(tones(theme).muted, tones(theme).raised) >= 4.5
+    }
+}
