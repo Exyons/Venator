@@ -2137,6 +2137,19 @@ def _end_threshold_path() -> Path | None:
     return None
 
 
+def _battery_missing_hint() -> str:
+    """Explain why no charge-control sysfs is present. The usual cause is
+    mainline's acer_wmi_battery having claimed the battery WMI device
+    before venator, in which case loading venator alone changes nothing."""
+    if any(Path("/sys/bus/wmi/drivers/acer-wmi-battery").glob("79772EC5-*")):
+        return ("the kernel's acer_wmi_battery driver claimed the battery "
+                "before venator. Hand it over with:\n"
+                "    sudo rmmod acer_wmi_battery venator\n"
+                "    sudo modprobe venator")
+    return ("load the kernel half:\n"
+            "    sudo modprobe venator   # or `sudo make install`")
+
+
 def cmd_battery_info(_: argparse.Namespace) -> None:
     bat = _find_battery()
     if bat is None:
@@ -2162,8 +2175,7 @@ def cmd_battery_info(_: argparse.Namespace) -> None:
                 print(f"  {f:34s} {_read_first_line(p)}")
     elif not (bat / "charge_control_end_threshold").exists():
         print()
-        print("  NOTE: no charge-control sysfs found. Load the kernel half:")
-        print("    sudo modprobe venator   # or `sudo make install`")
+        print(f"  NOTE: no charge-control sysfs found; {_battery_missing_hint()}")
         print("  Then re-run `venator battery info`.")
 
 
@@ -2171,11 +2183,11 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
     end_p = _end_threshold_path()
     if args.value is None:
         if end_p is None:
-            die("no charge-control sysfs present; reload venator")
+            die(f"no charge-control sysfs present; {_battery_missing_hint()}")
         print(_read_first_line(end_p))
         return
     if end_p is None:
-        die("no charge-control sysfs present; reload venator and retry")
+        die(f"no charge-control sysfs present; {_battery_missing_hint()}")
     v = args.value.strip().lower()
     if v in ("on", "enable", "enabled"):
         target = 80         # PH16-71 firmware-fixed cap
@@ -2213,7 +2225,7 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
 
 _MISC_ATTRS = {
     "lcd-overdrive": ("lcd_overdrive",
-                      "165 Hz LCD overdrive — sharper transitions at the "
+                      "LCD overdrive — sharper transitions at the "
                       "cost of slight overshoot ghosting."),
     "boot-sound":    ("boot_sound",
                       "Acer chime at boot. Persists in firmware."),

@@ -55,9 +55,9 @@ static struct venator_battery *the_battery;     /* singleton */
 
 /* ------------------------------------------------------------- low-level */
 
-static int wmbe_get(struct venator_battery *bat, u8 query, u8 status_out[5])
+static int wmbe_get(struct venator_battery *bat, u8 status_out[5])
 {
-	u8 in_buf[4] = { BATTERY_NO_1, query, 0, 0 };
+	u8 in_buf[4] = { BATTERY_NO_1, WMBE_QUERY_STATUS, 0, 0 };
 	struct acpi_buffer in  = { sizeof(in_buf), in_buf };
 	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
 	union acpi_object  *obj;
@@ -119,18 +119,17 @@ done:
 	return ret;
 }
 
-static int read_mode(struct venator_battery *bat, u8 query, int *out)
+static int read_mode(struct venator_battery *bat, u8 func, int *out)
 {
 	u8 status[5];
-	int err = wmbe_get(bat, query, status);
+	int err = wmbe_get(bat, status);
 
 	if (err)
 		return err;
-	/* For HEALTH (query=1) and CALIBRATION (query=2) the firmware
-	 * returns the same 5-byte status[] block; byte 0 of it is the
-	 * state of the queried function.
+	/* One query returns the state of both functions:
+	 * status[0] = health mode, status[1] = calibration mode.
 	 */
-	*out = !!status[0];
+	*out = !!status[func == WMBE_FUNC_CALIBRATION ? 1 : 0];
 	return 0;
 }
 

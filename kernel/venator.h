@@ -98,7 +98,10 @@ enum venator_mode {
 #define WMBE_GET_BATTERY_HEALTH 0x14
 #define WMBE_SET_BATTERY_HEALTH 0x15
 
-/* Function mask values (byte 1 of SET input / byte 1 of GET input). */
+/* Byte 1 of the GET input. Always 1; it is not a function mask. */
+#define WMBE_QUERY_STATUS      0x01
+
+/* Function mask values (byte 1 of SET input). */
 #define WMBE_FUNC_HEALTH       0x01      /* 80% charge cap */
 #define WMBE_FUNC_CALIBRATION  0x02      /* one-shot calibration run */
 
@@ -116,8 +119,8 @@ enum venator_mode {
 
 /* WMBH method IDs (Arg1). Subset implemented today.
  */
-#define WMBH_SET_PROFILE_SETTING 0x08   /* in u64 out u32 */
-#define WMBH_GET_PROFILE_SETTING 0x09   /* in u32 out u64 */
+#define WMBH_SET_PROFILE         0x01   /* in u64 out u32 */
+#define WMBH_GET_PROFILE         0x03   /* in u32 out u64 */
 #define WMBH_SET_KB_BACKLIGHT    0x14   /* in UInt8Array (16B) out u32  --
                                          * despite the name, this method
                                          * drives the EC-attached lightbar
@@ -134,7 +137,8 @@ enum venator_mode {
  */
 
 /* Feature indexes (byte 0 of the SET u64; byte 0 of the GET u32). */
-#define GP_INDEX_LCD_OVERDRIVE   0x10   /* via method 8/9 */
+#define GP_INDEX_LCD_OVERDRIVE   0x10   /* SET only, via method 1; the
+                                         * GET (method 3) takes 0 */
 #define GM_INDEX_BOOT_SOUND      0x02   /* via method 22/23 */
 
 /* PH16-71 lightbar effect IDs (byte 0 of the 16-byte SetGamingKBBacklight

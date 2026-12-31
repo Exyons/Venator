@@ -13,10 +13,13 @@
  * downstream WMBH method by its logger label
  * ("namedpipe_hardware_service_function::WMISetGamingMiscSetting" etc.):
  *
- *   LCD_OVERDRIVE  → method  8 SetGamingProfileSetting
+ *   LCD_OVERDRIVE  → method  1 SetGamingProfile
  *                    in u64: byte0 = 0x10 (feature),
  *                            byte6 bit0 = 1 ⇒ ON, 0 ⇒ OFF
  *                    (raw values OFF=0x10, ON=0x1000000000010)
+ *                  ← method  3 GetGamingProfile, in u32: 0
+ *                    out u64: byte0 = status,
+ *                             byte6 = 1 ON, 0 OFF, 0xff unsupported
  *
  *   BOOT_SOUND     → method 22 SetGamingMiscSetting
  *                    in u64: byte0 = 0x02 (feature),
@@ -26,7 +29,7 @@
  * AcerAgentService.exe's named-pipe IPC layer.
  *
  * Sysfs surface (under /sys/class/venator/gaming0/):
- *   lcd_overdrive   (RW 0/1)  — 165 Hz LCD overdrive
+ *   lcd_overdrive   (RW 0/1)  — LCD panel overdrive
  *   boot_sound      (RW 0/1)  — Acer startup chime
  *
  * Other misc settings (WIN_KEY, CUSTOM_BOOT_LOGO, BATTERY_BOOST, …) will
@@ -197,23 +200,25 @@ static int lcd_overdrive_write(struct venator_gaming *g, bool enable)
 
 	if (enable)
 		v |= 1ULL << 48;
-	return wmbh_set_u64(g, WMBH_SET_PROFILE_SETTING, v);
+	return wmbh_set_u64(g, WMBH_SET_PROFILE, v);
 }
 
 static int lcd_overdrive_read(struct venator_gaming *g, bool *enable)
 {
 	u64 value;
-	int err = wmbh_get_u64(g, WMBH_GET_PROFILE_SETTING,
-			       GP_INDEX_LCD_OVERDRIVE, &value);
+	u8 state;
+	int err = wmbh_get_u64(g, WMBH_GET_PROFILE, 0, &value);
 
 	if (err)
 		return err;
-	/* Bit 40 in the unpacked value corresponds to bit 48 in the
-	 * original u64 (because GET returns value << 8, so the SET bit at
-	 * position 48 lands at position 48-8 = 40 after the >>8 shift in
-	 * wmbh_get_u64). Treat any non-zero state as ON.
+	/* The reply describes the whole profile, so look only at byte 6.
+	 * wmbh_get_u64() already dropped the status byte, which leaves it
+	 * at bits 40..47.
 	 */
-	*enable = value != 0;
+	state = (value >> 40) & 0xff;
+	if (state == 0xff)
+		return -EOPNOTSUPP;
+	*enable = state == 1;
 	return 0;
 }
 
