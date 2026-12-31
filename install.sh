@@ -488,6 +488,7 @@ install_kernel_hook() {
         "$KERNEL_SRC/venator-main.c" \
         "$KERNEL_SRC/venator-battery.c" \
         "$KERNEL_SRC/venator-gaming.c" \
+        "$KERNEL_SRC/venator-usb.c" \
         "$KERNEL_SRC/venator.h" \
         "$KERNEL_SRC/Makefile" \
         "/usr/src/${PKG_NAME}/"

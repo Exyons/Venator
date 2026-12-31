@@ -112,3 +112,12 @@ echo 1     > apply
 
 `zones` isn't a firmware effect. The module sends WMBH method 2 (switch the
 zones on), method 20 (brightness) and method 6 once per zone.
+
+## USB charging while off: `/sys/class/venator/usb0/`
+
+| Attribute      | Mode | Values |
+|----------------|:----:|--------|
+| `off_charging` |  RW  | `0` = off; `10`, `20` or `30` = on until the battery drops to that percentage |
+
+`usb0` only appears if the firmware's reply has the expected layout. The raw
+reply is logged when the module loads.

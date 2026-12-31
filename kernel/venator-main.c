@@ -649,11 +649,16 @@ static int __init venator_init(void)
 		pr_warn("venator: gaming half failed (%d); continuing\n",
 			ret);
 	}
+	ret = venator_usb_init();
+	if (ret)
+		pr_warn("venator: usb charging half failed (%d); continuing\n",
+			ret);
 	return 0;
 }
 
 static void __exit venator_exit(void)
 {
+	venator_usb_exit();
 	venator_gaming_exit();
 	venator_battery_exit();
 	hid_unregister_driver(&venator_driver);

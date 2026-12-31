@@ -83,6 +83,7 @@ terminal UI, or systemd at login.
 | Power profiles   | ✅ | mainline `acer-wmi` `platform_profile` |
 | Fans / temps     | ✅ | `acer` hwmon |
 | Battery limit    | ✅ | our kernel module (`WMBE`), with mainline fallback |
+| USB charging while off | ✅ | our kernel module (`WMAA` APGeAction) |
 | Boot logo        | ✅ | image on the EFI partition, drawn by the firmware |
 
 Primary target is the **PH16‑71**. Other Predator/Helios models with the
@@ -458,6 +459,17 @@ venator battery limit 80          # cap charge at 80% (extends pack life)
 venator battery limit off         # back to 100%
 ```
 
+### USB charging while off
+
+```bash
+venator usb-charging              # show the current setting
+venator usb-charging 20           # on; stops when the battery drops to 20%
+venator usb-charging off
+```
+
+The firmware offers 10, 20 and 30%. Only one port does this: on the
+PH16‑71 it's on the right side, with a small battery logo beside it.
+
 ### Profiles & restore‑at‑login
 
 Every `rgb` and lightbar command auto‑snapshots a `default` profile
@@ -502,7 +514,8 @@ path that the community modules (`Linuwu-Sense`,
 why those load cleanly but light nothing on this chassis. Commands are
 8‑byte HID feature reports; per‑key frames are 8×64‑byte interrupt‑OUT
 bursts (128 cells × `{0x00,R,G,B}`). The **rear lightbar** uses the EC
-via the `WMBH` WMI method, and **battery** via `WMBE`. The userspace
+via the `WMBH` WMI method, **battery** via `WMBE`, and **USB charging**
+via `WMAA`. The userspace
 sysfs ABI is documented in [`docs/sysfs.md`](docs/sysfs.md).
 
 ## Project layout
@@ -523,9 +536,7 @@ docs/            sysfs.md, INSTALL.md, MODELS.md
 
 Planned / wanted — contributions very welcome:
 
-1. **USB powered‑off charging** — toggle charging the USB‑A port while
-   the laptop is asleep/off.
-2. **Hosted documentation wiki** — move the deep docs to a browsable web
+1. **Hosted documentation wiki** — move the deep docs to a browsable web
    wiki.
 
 Also on the list: broader **model coverage**.

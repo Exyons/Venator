@@ -7,6 +7,7 @@ Layout, top to bottom:
     into V / A / mAh instead of raw micro-units)
   * a health panel (80% cap, calibration, end threshold, pack wear)
   * the limit / calibration action buttons
+  * USB charging while the laptop is off
 """
 from __future__ import annotations
 
@@ -45,6 +46,12 @@ class BatteryTabMixin:
                 "Calibration runs one full discharge → charge cycle to "
                 "re-learn the pack's capacity. Don't unplug AC mid-cycle."
             )
+        with Panel(title="◆ USB CHARGING WHILE OFF", variant="cyan"):
+            yield Static("…", id="bat_usb")
+            with Horizontal(classes="btn-row"):
+                yield Button("Off", id="bat_usb_0")
+                for pct in (10, 20, 30):
+                    yield Button(f"Stop at {pct}%", id=f"bat_usb_{pct}")
 
     def _battery_handle_button(self, bid: str, event) -> bool:
         if bid == "bat_limit_on":
@@ -58,6 +65,10 @@ class BatteryTabMixin:
             self.call_after_refresh(self._refresh_battery)
         elif bid == "bat_calib_off":
             self._run_cli(lambda: self.client.set_calibration_mode(False))
+            self.call_after_refresh(self._refresh_battery)
+        elif bid.startswith("bat_usb_"):
+            pct = int(bid.removeprefix("bat_usb_"))
+            self._run_cli(lambda: self.client.set_usb_charging(pct))
             self.call_after_refresh(self._refresh_battery)
         elif bid == "bat_refresh":
             self._refresh_battery()
@@ -86,6 +97,11 @@ class BatteryTabMixin:
     # ---------- refresh
 
     def _refresh_battery(self) -> None:
+        usb = self.client.get_usb_charging()
+        self.query_one("#bat_usb", Static).update(
+            "[dim]not available with this module or firmware[/]" if usb is None
+            else "[dim]off[/]" if usb == 0
+            else f"[#3df5a0]ON[/], until the battery drops to {usb}%")
         try:
             info = self.client.get_battery_info()
         except Exception as e:

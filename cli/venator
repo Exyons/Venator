@@ -2117,6 +2117,7 @@ def _do_attach_ppd() -> None:
 VENATOR_BATTERY_DIR = Path("/sys/class/venator/battery0")
 VENATOR_GAMING_DIR = Path("/sys/class/venator/gaming0")
 VENATOR_LIGHTBAR_DIR = Path("/sys/class/venator/lightbar0")
+VENATOR_USB_CHARGING = Path("/sys/class/venator/usb0/off_charging")
 
 
 def _end_threshold_path() -> Path | None:
@@ -2217,6 +2218,31 @@ def cmd_battery_limit(args: argparse.Namespace) -> None:
     if str(target) != actual:
         print(f"  (requested {target}%; firmware applied {actual}% — "
               "PH16-71 only offers fixed 80% cap)", file=sys.stderr)
+
+
+def cmd_usb_charging(args: argparse.Namespace) -> None:
+    p = VENATOR_USB_CHARGING
+    if not p.exists():
+        die("USB charging control isn't available: the venator module isn't "
+            "loaded, is an older version, or doesn't recognise this "
+            "firmware's reply. `sudo dmesg | grep 'usb charging'` shows which")
+    try:
+        if args.value is not None:
+            target = args.value.strip().lower().removesuffix("%")
+            target = "0" if target == "off" else target
+            if target not in ("0", "10", "20", "30"):
+                die(f"expected off, 10, 20 or 30, got {args.value!r}")
+            p.write_text(target)
+        now = p.read_text().strip()
+    except PermissionError:
+        die(f"permission denied writing {p} (try sudo, or check the "
+            "venator group + udev rule)")
+    except OSError as e:
+        die(f"USB charging: {e.strerror}")
+    if args.value is not None and now != target:
+        die(f"the firmware accepted the change, but it still reads {now}")
+    print("USB charging while off: " + (
+        "off" if now == "0" else f"on, until the battery drops to {now}%"))
 
 
 # ---------------------------------------------------- misc (LCD overdrive, etc)
@@ -3864,6 +3890,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="get/set charge_behaviour (auto / inhibit-charge / ...)")
     bb.add_argument("name", nargs="?")
     bb.set_defaults(func=cmd_battery_behaviour)
+
+    usbc = sub.add_parser(
+        "usb-charging",
+        help="charge devices from the USB port while the laptop is off")
+    usbc.add_argument("value", nargs="?",
+                      help="off, or the battery %% to stop at: 10, 20 or 30 "
+                           "(omit to read the current setting)")
+    usbc.set_defaults(func=cmd_usb_charging)
 
     misc = sub.add_parser(
         "misc",

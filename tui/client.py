@@ -464,6 +464,20 @@ class PredatorSenseClient:
         return subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr="")
 
+    # ---- USB charging while the laptop is off
+
+    USB_CHARGING = Path("/sys/class/venator/usb0/off_charging")
+
+    def get_usb_charging(self) -> int | None:
+        """0 = off, 10/20/30 = battery % it stops at, None = unavailable."""
+        try:
+            return int(self.USB_CHARGING.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def set_usb_charging(self, percent: int) -> subprocess.CompletedProcess:
+        return self._run("usb-charging", str(percent) if percent else "off")
+
     # ---- lightbar (rear EC RGB strip)
 
     LIGHTBAR_DIR = Path("/sys/class/venator/lightbar0")

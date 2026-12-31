@@ -105,6 +105,9 @@ enum venator_mode {
 #define WMBE_FUNC_HEALTH       0x01      /* 80% charge cap */
 #define WMBE_FUNC_CALIBRATION  0x02      /* one-shot calibration run */
 
+/* WMI GUID for APGeAction (WMAA), used for USB charging while off. */
+#define VENATOR_APGE_GUID      "61EF69EA-865C-4BC3-A502-A0DEBA0CB531"
+
 /* --------------- gaming-misc (WMBH) bits ----------------------- */
 
 /* WMI GUID for Acer's "WMID_GUID4" -- AcerGamingFunction. Same GUID
@@ -172,7 +175,7 @@ enum venator_mode {
 
 /* Shared bits used by both halves of the module. The struct class is
  * created in venator.c init and reused by the battery + gaming
- * halves to hang /sys/class/venator/{battery0,gaming0} off it.
+ * halves to hang /sys/class/venator/{battery0,gaming0,usb0} off it.
  */
 struct class;
 extern struct class *venator_class;
@@ -182,5 +185,8 @@ void venator_battery_exit(void);
 
 int  venator_gaming_init(void);
 void venator_gaming_exit(void);
+
+int  venator_usb_init(void);
+void venator_usb_exit(void);
 
 #endif /* _VENATOR_H_ */
