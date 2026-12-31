@@ -4,7 +4,7 @@ New features raise the second number (1.1). Fix-only releases add a third
 (1.0.1). Changes that break existing commands or saved profiles raise the
 first (2.0).
 
-## v1.1.1 (not released yet)
+## v1.1.1 (2026-12-31)
 
 ### Changed
 - The Scenes screen only shows profiles that you saved. `default`, where
