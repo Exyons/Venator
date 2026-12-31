@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 namespace venator_tui
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.ProcSys } {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         // `venator tui` uses this to see whether the program runs here.
         if std.os.args().contains("--version") {

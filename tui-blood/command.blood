@@ -3,7 +3,7 @@
 namespace venator_tui
 
 @derive(Copy, Eq)
-pub enum SaveTag { None, Keyboard, Lightbar }
+pub enum SaveTag { None, Keyboard, Lightbar, Power, Scene, PolicyAc, PolicyBattery, Terminal }
 
 pub struct Job {
     pub args: Vec<str>
@@ -20,7 +20,8 @@ pub struct Queue {
 
 pub fn Queue.new() -> Queue { Queue { waiting: [], running: .None } }
 
-/// Adds a job. A newer keyboard or lightbar save replaces one still waiting.
+/// Adds a job. A newer one of the same kind replaces one still waiting,
+/// except for `.None`.
 pub fn Queue.add(mut q: Queue, move job: Job) {
     let tag = job.tag
     if tag != .None { q.waiting.retain { old => old.tag != tag } }
@@ -33,7 +34,7 @@ pub fn Queue.next(mut q: Queue, kb_written: u64, bar_written: u64) -> Option<Job
     let ready = match q.waiting[0].tag {
         .Keyboard => kb_written >= q.waiting[0].after_seq,
         .Lightbar => bar_written >= q.waiting[0].after_seq,
-        .None => true,
+        _ => true,
     }
     if !ready { return .None }
     q.running = .Some(q.waiting[0].tag)

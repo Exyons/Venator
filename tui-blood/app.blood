@@ -31,7 +31,6 @@ pub enum Action {
     DragKey { cell: u64 }
     KeyNames { text: str }
     ResetKeys
-    ToggleBoth
     Effect { name: str }
     Direction { name: str }
     Hex { text: str }
@@ -42,6 +41,20 @@ pub enum Action {
     Backspace
     Submit
     Cancel
+    Apply { scene: Scene }
+    ShowKind { kind: Option<SceneKind> }
+    StartFilter
+    ClearFilter
+    StartSave
+    SaveProfile { name: str }
+    AskDelete { name: str }
+    Answer { yes: bool }
+    OpenFolder
+    /// The automatic mode on battery, or on the charger.
+    Policy { battery: bool, name: str }
+    ToggleAdvanced
+    /// Stops other power managers, or allows them again.
+    Managers { stop: bool }
     CycleTheme
     Help
     Scroll { by: i32 }
@@ -53,18 +66,28 @@ pub enum Effect {
     LiveLightbar { live: Live<BarLive> }
     Run { job: Job }
     SavePrefs
+    ListScenes
+    /// The user's own designs, animations and profiles.
+    OpenFolder
+    /// A command that needs the terminal, to ask for a password.
+    Foreground { args: Vec<str> }
     Quit
 }
+
+/// Asked before something is lost.
+@derive(Eq)
+pub enum Question { Delete { name: str }, Replace { name: str } }
 
 /// What the threads report.
 pub enum Event {
     Read { state: State }
     Written { target: SaveTag, seq: u64, error: Option<str> }
     Finished { done: Done }
+    Scenes { list: Vec<Scene> }
 }
 
 @derive(Copy, Eq)
-pub enum Field { Hex, Keys }
+pub enum Field { Hex, Keys, Filter, Profile }
 
 pub struct Typing {
     pub field: Field
@@ -82,12 +105,22 @@ pub struct App {
     pub screen: Screen
     pub target: Target
     pub hsv: Hsv
-    pub both: bool
     pub cols: u16
     pub rows: u16
     pub scroll: u32
     pub help: bool
+    /// What went wrong.
     pub message: Option<str>
+    /// What went right, when that can't be seen.
+    pub notice: Option<str>
+    pub question: Option<Question>
+    pub scenes: Vec<Scene>
+    /// The list has been loaded at least once.
+    pub listed: bool
+    pub filter: str
+    pub only: Option<SceneKind>
+    /// The last scene applied, until something else changes the lights.
+    pub scene: Option<Scene>
     pub typing: Option<Typing>
     pub drag: Option<Slider>
     /// Set while dragging over keys: whether they are being added.
@@ -108,6 +141,10 @@ pub struct App {
     /// The keyboard before any keys were painted.
     pub kb_before: Option<Keyboard>
     priv power_wanted: Option<str>
+    priv ac_wanted: Option<str>
+    priv battery_wanted: Option<str>
+    /// Whether Performance and Turbo can be chosen for the battery.
+    pub advanced: bool
 }
 
 const PAUSE_NS: u64 = 300_000_000
@@ -117,12 +154,14 @@ pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
     let a = App {
         hw: state.clone(), kb: state.keyboard.clone(), bar: state.lightbar.clone()
         prefs: prefs.clone(), keymap: keymap.clone()
-        screen: .Lights, target: .Keyboard, hsv: Hsv { h: 0.0, s: 1.0, v: 1.0 }, both: false
+        screen: .Lights, target: .Keyboard, hsv: Hsv { h: 0.0, s: 1.0, v: 1.0 }
         cols: 80, rows: 24, scroll: 0, help: false, message: .None, typing: .None
+        notice: .None, question: .None, scenes: [], listed: false, filter: "", only: .None, scene: .None
         drag: .None, key_drag: .None, quitting: false
         queue: Queue.new(), kb_seq: 0, bar_seq: 0, kb_written: 0, bar_written: 0
         kb_changed: false, bar_changed: false, colour_changed: false, release_at: .None
         stopping: false, kb_before: .None, power_wanted: .None
+        ac_wanted: .None, battery_wanted: .None, advanced: !battery_safe(state.policy.battery)
     }
     a.fix_target()
     a.follow_colour()
@@ -142,6 +181,49 @@ pub fn App.power(a: App) -> str {
     ""
 }
 
+const NEEDS_ADVANCED: str = "Too hard on the battery. To allow it, turn on Advanced on the Power screen (4)."
+
+/// Whether a mode for right now is locked: on battery, without Advanced.
+pub fn App.locked(a: App, name: str) -> bool { a.hw.on_ac == .Some(false) && !a.advanced && !battery_safe(name) }
+
+/// The automatic mode to show for a power source.
+pub fn App.policy(a: App, battery: bool) -> str {
+    let wanted = if battery { a.battery_wanted } else { a.ac_wanted }
+    if wanted is .Some(name) { return name.clone() }
+    if battery { a.hw.policy.battery.clone() } else { a.hw.policy.ac.clone() }
+}
+
+priv fn App.set_policy(mut a: App, battery: bool, name: str) {
+    if !battery {
+        a.ac_wanted = .Some(name.clone())
+        a.queue.add(Job { args: ["power-policy", "ac", name.clone()], after_seq: 0, tag: .PolicyAc })
+        return
+    }
+    let args: Vec<str> = ["power-policy", "battery", name.clone()]
+    if !battery_safe(name) {
+        if !a.advanced {
+            a.message = .Some(NEEDS_ADVANCED)
+            return
+        }
+        args.push("--advanced")
+    }
+    a.battery_wanted = .Some(name.clone())
+    a.queue.add(Job { args: move args, after_seq: 0, tag: .PolicyBattery })
+}
+
+/// A policy command has finished, and no newer one is waiting.
+priv fn App.policy_done(mut a: App, tag: SaveTag, worked: bool) {
+    if a.queue.has(tag) { return }
+    if tag == .PolicyAc {
+        if worked { a.hw.policy.ac = a.policy(false) }
+        a.ac_wanted = .None
+    }
+    if tag == .PolicyBattery {
+        if worked { a.hw.policy.battery = a.policy(true) }
+        a.battery_wanted = .None
+    }
+}
+
 /// When `tick` has to run next.
 pub fn App.deadline(a: App) -> Option<u64> { a.release_at }
 
@@ -150,8 +232,13 @@ pub fn bar_uses_colour(mode: str) -> bool {
     mode != "off" && mode != "neon" && mode != "rainbow" && mode != "zones" && !mode.is_empty()
 }
 
+/// Whether changes go to the keyboard and the lightbar together. That is what
+/// the Scenes screen is for.
+pub fn App.both(a: App) -> bool { a.screen == .Scenes && a.kb.is_some() && a.bar.is_some() }
+
 /// The target can go away: another driver, or a selection that was cleared.
 priv fn App.fix_target(mut a: App) {
+    if a.both() { a.target = .Keyboard }
     let zones: u64 = 0
     if a.bar is .Some(bar) { zones = bar.zones.len() }
     let fine = match a.target {
@@ -208,8 +295,9 @@ priv fn App.follow_colour(mut a: App) {
 
 pub fn App.on_bar(a: App) -> bool { a.target is .Lightbar || a.target is .Zone { .. } }
 
-/// The mode, brightness and speed shown for the current target.
+/// The effect the target shows. Empty if the two devices differ.
 pub fn App.mode(a: App) -> str {
+    if a.both() && a.bar is .Some(bar) && a.kb is .Some(kb) { return if bar.mode == kb.mode { kb.mode.clone() } else { "" } }
     if a.on_bar() {
         if a.bar is .Some(bar) { return bar.mode.clone() }
         return ""
@@ -218,14 +306,32 @@ pub fn App.mode(a: App) -> str {
     ""
 }
 
-pub fn App.has_speed(a: App) -> bool {
-    let mode = a.mode()
-    if mode.is_empty() || mode == "static" || mode == "off" { return false }
-    if a.on_bar() { return mode != "zones" }
-    if mode == "perkey" { return false }
-    let .Some(kb) = a.kb else { return false }
-    kb.speed.is_some()
+/// The effects the target can show. For both, those that both have.
+pub fn App.effects(a: App) -> Vec<str> {
+    let of_bar: Vec<str> = []
+    if a.bar is .Some(bar) { for m in bar.modes { of_bar.push(m.1.clone()) } }
+    if a.on_bar() { return of_bar }
+    let .Some(kb) = a.kb else { return [] }
+    if !a.both() { return kb.modes.clone() }
+    let out: Vec<str> = []
+    for m in kb.modes { if of_bar.contains(m) { out.push(m.clone()) } }
+    out
 }
+
+priv fn App.kb_has_speed(a: App) -> bool {
+    let .Some(kb) = a.kb else { return false }
+    kb.speed.is_some() && !kb.mode.is_empty() && kb.mode != "static" && kb.mode != "off" && kb.mode != "perkey"
+}
+
+priv fn App.bar_has_speed(a: App) -> bool {
+    let .Some(bar) = a.bar else { return false }
+    !bar.mode.is_empty() && bar.mode != "static" && bar.mode != "off" && bar.mode != "zones"
+}
+
+/// Whether the speed slider shows the lightbar's speed.
+priv fn App.speed_of_bar(a: App) -> bool { a.on_bar() || (a.both() && !a.kb_has_speed()) }
+
+pub fn App.has_speed(a: App) -> bool { if a.speed_of_bar() { a.bar_has_speed() } else { a.kb_has_speed() } }
 
 pub fn App.has_direction(a: App) -> bool {
     if a.on_bar() { return false }
@@ -248,7 +354,7 @@ pub fn App.slider(a: App, s: Slider) -> (f32, str) {
             (level.to_f32() / 255.0, "${(level.to_u32() * 100 + 127) / 255}%")
         },
         .Speed => {
-            if a.on_bar() {
+            if a.speed_of_bar() {
                 let speed: u8 = 0
                 if a.bar is .Some(bar) { speed = bar.speed }
                 return (speed.to_f32() / 255.0, "$speed")
@@ -323,8 +429,8 @@ priv fn App.nothing_selected(mut a: App) -> bool {
 /// Gives the current target, or both devices, the colour of the sliders.
 priv fn App.paint_colour(mut a: App, mut out: Vec<Effect>) {
     let c = hsv_to_rgb(a.hsv)
-    let to_kb = a.both || !a.on_bar()
-    let to_bar = a.both || a.on_bar()
+    let to_kb = a.both() || !a.on_bar()
+    let to_bar = a.both() || a.on_bar()
     if to_kb && a.kb is .Some(old) {
         let kb = old.clone()
         if a.target is .Keys { cells } {
@@ -361,7 +467,7 @@ priv fn App.paint_colour(mut a: App, mut out: Vec<Effect>) {
 }
 
 priv fn App.set_level(mut a: App, level: u8, mut out: Vec<Effect>) {
-    if a.both || !a.on_bar() {
+    if a.both() || !a.on_bar() {
         if a.kb is .Some(old) {
             let kb = old.clone()
             kb.brightness = level
@@ -369,7 +475,7 @@ priv fn App.set_level(mut a: App, level: u8, mut out: Vec<Effect>) {
             if kb != old { a.set_kb(move kb, mut out) }
         }
     }
-    if a.both || a.on_bar() {
+    if a.both() || a.on_bar() {
         if a.bar is .Some(old) {
             let bar = old.clone()
             bar.brightness = level
@@ -380,15 +486,12 @@ priv fn App.set_level(mut a: App, level: u8, mut out: Vec<Effect>) {
 }
 
 priv fn App.set_speed(mut a: App, at: f32, mut out: Vec<Effect>) {
-    if a.on_bar() {
-        if a.bar is .Some(old) {
-            let bar = old.clone()
-            bar.speed = std.f32.round(at * 255.0).to_u8()
-            if bar != old { a.set_bar(move bar, mut out) }
-        }
-        return
+    if (a.both() || a.on_bar()) && a.bar_has_speed() && a.bar is .Some(old) {
+        let bar = old.clone()
+        bar.speed = std.f32.round(at * 255.0).to_u8()
+        if bar != old { a.set_bar(move bar, mut out) }
     }
-    if a.kb is .Some(old) {
+    if !a.on_bar() && a.kb_has_speed() && a.kb is .Some(old) {
         let kb = old.clone()
         kb.speed = .Some(1 + std.f32.round(at * 8.0).to_u8())
         // The keyboard's speed is only sent by `venator`, on release.
@@ -426,13 +529,14 @@ priv fn step_of(a: App, s: Slider) -> f32 {
         .Hue => 5.0 / 360.0,
         .Saturation => 0.05,
         .Brightness => 13.0 / 255.0,
-        .Speed => if a.on_bar() { 13.0 / 255.0 } else { 1.0 / 8.0 },
+        .Speed => if a.speed_of_bar() { 13.0 / 255.0 } else { 1.0 / 8.0 },
     }
 }
 
 /// Queues one save for everything that changed.
 priv fn App.save(mut a: App, mut out: Vec<Effect>) {
     a.release_at = .None
+    if a.kb_changed || a.bar_changed { a.scene = .None }
     if a.kb_changed && a.kb is .Some(kb) { a.queue.add(kb_job(kb, a.prefs.timeout, a.kb_seq)) }
     if a.bar_changed && a.bar is .Some(bar) {
         a.queue.add(Job { args: lightbar_args(bar_live(bar)), after_seq: a.bar_seq, tag: .Lightbar })
@@ -448,12 +552,16 @@ priv fn App.save(mut a: App, mut out: Vec<Effect>) {
 
 /// Starts the next command, or quits once everything is saved.
 priv fn App.pump(mut a: App, mut out: Vec<Effect>) {
-    if a.queue.next(a.kb_written, a.bar_written) is .Some(job) { out.push(Effect.Run { job: job.clone() }) }
+    if a.queue.next(a.kb_written, a.bar_written) is .Some(job) {
+        out.push(if job.tag == .Terminal { Effect.Foreground { args: job.args.clone() } } else { Effect.Run { job: job.clone() } })
+    }
     if a.quitting && a.queue.is_empty() { out.push(.Quit) }
 }
 
 priv fn App.pick_effect(mut a: App, name: str, mut out: Vec<Effect>) {
-    if a.on_bar() {
+    if !a.effects().contains(name) { return }
+    let shown = a.colour()
+    if a.both() || a.on_bar() {
         if a.bar is .Some(old) {
             let bar = old.clone()
             if name == "zones" {
@@ -465,16 +573,18 @@ priv fn App.pick_effect(mut a: App, name: str, mut out: Vec<Effect>) {
                 if a.target is .Lightbar && !bar.zones.is_empty() { a.target = Target.Zone { index: 0 } }
             } else {
                 bar.mode = name.clone()
-                a.target = .Lightbar
+                // The colour on screen is the one "of both".
+                if a.both() { if bar_uses_colour(name) { bar.color = shown } } else { a.target = .Lightbar }
             }
             a.set_bar(move bar, mut out)
         }
-    } else if a.kb is .Some(old) {
+    }
+    if a.both() || !a.on_bar() { if a.kb is .Some(old) {
         let kb = old.clone()
         kb.mode = name.clone()
         if name != "perkey" { a.target = .Keyboard }
         a.set_kb(move kb, mut out)
-    }
+    } }
     a.follow_colour()
 }
 
@@ -495,7 +605,6 @@ priv fn App.select_key(mut a: App, cell: u64, add: bool) {
     let cells: Vec<u64> = []
     if a.target is .Keys { cells: old } { for c in old { if c != cell { cells.push(c) } } }
     if add { cells.push(cell) }
-    a.both = false
     a.target = Target.Keys { cells: move cells }
     a.fix_target()
     a.follow_colour()
@@ -521,7 +630,6 @@ priv fn App.set_names(mut a: App, text: str) {
     match a.cells_named(text) {
         .Ok(cells) => {
             if cells.is_empty() { return }
-            a.both = false
             a.target = Target.Keys { cells: cells.clone() }
             a.follow_colour()
         },
@@ -529,24 +637,61 @@ priv fn App.set_names(mut a: App, text: str) {
     }
 }
 
+/// The scenes that pass the filter, also while it is being typed.
+pub fn App.shown(a: App) -> Vec<Scene> {
+    if a.typing is .Some(t) { if t.field == .Filter { return matching(a.scenes, t.text, a.only) } }
+    matching(a.scenes, a.filter, a.only)
+}
+
+priv fn App.apply_scene(mut a: App, scene: Scene, mut out: Vec<Effect>) {
+    // A change still waiting to be saved would undo the scene.
+    a.save(mut out)
+    a.scene = .Some(scene.clone())
+    a.queue.add(Job { args: apply_args(scene), after_seq: 0, tag: .Scene })
+}
+
+priv fn App.save_profile(mut a: App, name: str, mut out: Vec<Effect>) {
+    let clean: str = name.trim().clone()
+    if clean.is_empty() { return }
+    if bad_profile_name(clean) is .Some(why) {
+        a.message = .Some(why.clone())
+        return
+    }
+    if a.scenes.contains(Scene { kind: .Profile, name: clean.clone() }) {
+        a.question = .Some(Question.Replace { name: move clean })
+        return
+    }
+    a.profile_job("save", clean, mut out)
+}
+
+priv fn App.profile_job(mut a: App, verb: str, name: str, mut out: Vec<Effect>) {
+    a.save(mut out)
+    a.queue.add(Job { args: profile_args(verb, name), after_seq: 0, tag: .None })
+}
+
 pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
     let out: Vec<Effect> = []
-    if !(action is .Scroll { .. }) { a.message = .None }
+    if !(action is .Scroll { .. }) {
+        a.message = .None
+        a.notice = .None
+    }
     match action {
         .Go { screen } => {
             if screen == a.screen { return out }
             if a.drag.is_some() { a.save(mut out) }
             a.drag = .None
             a.key_drag = .None
-            // Keys are chosen on the Keyboard screen, zones on Lights.
-            if screen == .Keyboard || a.target is .Keys { .. } {
-                a.both = false
+            a.screen = screen
+            // Keys are chosen on the Keyboard screen, zones on Lights, and
+            // Scenes changes everything.
+            if screen == .Keyboard || screen == .Scenes || a.target is .Keys { .. } {
                 a.target = .Keyboard
                 a.kb_before = .None
+                a.fix_target()
                 a.follow_colour()
             }
-            a.screen = screen
             a.scroll = 0
+            if screen == .Scenes { out.push(.ListScenes) }
         },
         .SetSlider { slider, at } => {
             a.drag = .Some(slider)
@@ -565,7 +710,6 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
         },
         .PickTarget { target } => {
             a.target = target.clone()
-            a.both = false
             a.kb_before = .None
             a.fix_target()
             a.follow_colour()
@@ -587,12 +731,6 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
             a.fix_target()
             a.follow_colour()
         },
-        .ToggleBoth => {
-            a.both = !a.both
-            if a.both && !(a.target is .Lightbar) { a.target = .Keyboard }
-            a.fix_target()
-            a.follow_colour()
-        },
         .Effect { name } => {
             a.pick_effect(name, mut out)
             a.save(mut out)
@@ -607,12 +745,44 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
             }
         },
         .Hex { text } => a.set_hex(text, mut out),
-        .Power { name } => {
+        .Power { name } => if a.locked(name) { a.message = .Some(NEEDS_ADVANCED) } else {
             a.power_wanted = .Some(name.clone())
-            a.queue.add(Job { args: ["power", name.clone()], after_seq: 0, tag: .None })
+            a.queue.add(Job { args: ["power", name.clone()], after_seq: 0, tag: .Power })
         },
         .StartHex => a.typing = .Some(Typing { field: .Hex, text: "" }),
         .StartKeys => a.typing = .Some(Typing { field: .Keys, text: "" }),
+        .Apply { scene } => a.apply_scene(scene, mut out),
+        .ShowKind { kind } => {
+            a.only = kind
+            a.scroll = 0
+        },
+        .StartFilter => {
+            a.typing = .Some(Typing { field: .Filter, text: a.filter.clone() })
+            a.scroll = 0
+        },
+        .ClearFilter => a.filter = "",
+        .StartSave => a.typing = .Some(Typing { field: .Profile, text: "" }),
+        .SaveProfile { name } => a.save_profile(name, mut out),
+        .AskDelete { name } => a.question = .Some(Question.Delete { name: name.clone() }),
+        .Answer { yes } => {
+            if a.question is .Some(q) {
+                let asked = q.clone()
+                a.question = .None
+                if yes {
+                    match asked {
+                        .Delete { name } => a.profile_job("delete", name, mut out),
+                        .Replace { name } => a.profile_job("save", name, mut out),
+                    }
+                }
+            }
+        },
+        .OpenFolder => {
+            a.notice = .Some("Your files are in ~/.config/venator")
+            out.push(.OpenFolder)
+        },
+        .Policy { battery, name } => a.set_policy(battery, name),
+        .ToggleAdvanced => a.advanced = !a.advanced,
+        .Managers { stop } => a.queue.add(Job { args: ["power", if stop { "--detach-ppd" } else { "--attach-ppd" }], after_seq: 0, tag: .Terminal }),
         .Type { code } => {
             if a.typing is .Some(t) {
                 let text = t.text.clone()
@@ -634,6 +804,12 @@ pub fn App.act(mut a: App, action: Action, now_ns: u64) -> Vec<Effect> {
                 match field {
                     .Hex => a.set_hex(text, mut out),
                     .Keys => a.set_names(text),
+                    .Filter => {
+                        a.filter = text.trim().clone()
+                        let found = a.shown()
+                        if found.len() == 1 && !a.filter.is_empty() { a.apply_scene(found[0], mut out) }
+                    },
+                    .Profile => a.save_profile(text, mut out),
                 }
             }
         },
@@ -712,6 +888,7 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
         .Finished { done } => {
             changed = true
             let tag = a.queue.finished()
+            a.policy_done(tag, done.error.is_none())
             if tag == .Keyboard && a.stopping {
                 a.stopping = false
                 a.hw.animation = false
@@ -720,12 +897,23 @@ pub fn App.receive(mut a: App, event: Event) -> (bool, Vec<Effect>) {
             }
             if done.error is .Some(text) {
                 a.message = .Some(text.clone())
-                if tag == .None { a.power_wanted = .None }
+                if tag == .Power && !a.queue.has(.Power) { a.power_wanted = .None }
+                if tag == .Scene && !a.queue.has(.Scene) { a.scene = .None }
                 let _ = a.follow_hardware()
-            } else if tag == .None && a.power_wanted is .Some(name) {
+            } else if tag == .Power && !a.queue.has(.Power) && a.power_wanted is .Some(name) {
                 a.hw.profile = .Some(name.clone())
                 a.power_wanted = .None
             }
+            if done.args.len() >= 3 && done.args[0] == "profile" && done.args[1] != "load" {
+                out.push(.ListScenes)
+                let name = safe_name(done.args[done.args.len() - 1])
+                if done.error.is_none() { a.notice = .Some(if done.args[1] == "save" { "Saved the profile “$name”." } else { "Deleted the profile “$name”." }) }
+            }
+        },
+        .Scenes { list } => {
+            changed = !a.listed || list != a.scenes
+            a.listed = true
+            a.scenes = list.clone()
         },
     }
     a.pump(mut out)

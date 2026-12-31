@@ -11,7 +11,7 @@ priv fn big(a: App) -> bool { a.cols >= 80 && a.rows >= 28 }
 priv fn temperatures(a: App, mut v: tui.View<Action>, p: Palette) {
     for t in a.hw.temps {
         if t.0 == "cpu" || t.0 == "gpu" {
-            let hot = if t.1 >= 90 { p.error } else if t.1 >= 80 { p.warn } else { p.fg }
+            let hot = heat(t.1, p)
             v.rich { mut v =>
                 v.span(if t.0 == "cpu" { "CPU " } else { "GPU " }, foreground: p.muted, background: p.bg)
                 v.span("${t.1}°", foreground: hot, background: p.bg)
@@ -88,7 +88,7 @@ priv fn power_row(a: App, mut v: tui.View<Action>, p: Palette) {
         let now = a.power()
         for raw in a.hw.profiles {
             if power_name(raw) is .Some(name) {
-                chip(mut v, p, Chip { key: "power-$raw", label: name.clone(), on: raw == now, action: .Power { name: raw.clone() } })
+                chip(mut v, p, Chip { key: "power-$raw", label: name.clone(), on: raw == now, action: .Power { name: raw.clone() }, dim: a.locked(raw) })
             }
         }
         if a.hw.profiles.is_empty() { v.text("not available", foreground: p.muted, background: p.bg) }
@@ -102,6 +102,8 @@ priv fn status(a: App, mut v: tui.View<Action>, p: Palette) {
         } else if a.message is .Some(text) {
             let end = text.find("\n") ?? text.len()
             v.text_untrusted(text[..end], foreground: p.error, background: p.bg, width: .Fill)
+        } else if a.notice is .Some(text) {
+            v.text_untrusted(text, foreground: p.accent, background: p.bg, width: .Fill)
         } else if a.typing.is_some() {
             v.text("Enter to use it, Esc to cancel", foreground: p.muted, background: p.bg)
         } else {
@@ -126,7 +128,8 @@ priv fn footer(a: App, mut v: tui.View<Action>, p: Palette) {
 
 const HELP: [(str, str); 11] = [
     ("1-6", "screens"), ("arrows, Tab", "move"), ("left, right", "change a slider"), ("Enter", "choose")
-    ("#", "type a colour"), ("k", "type key names (Keyboard)"), ("b", "change both (Lights)"), ("p", "power modes")
+    ("#", "type a colour"), ("k", "type key names (Keyboard)"), ("p", "power modes")
+    ("/, s, o", "find, save, open folder (Scenes)")
     ("t", "theme"), ("mouse", "click, or drag sliders and keys"), ("q, Esc", "quit")
 ]
 
@@ -158,6 +161,10 @@ pub fn draw(a: App, mut v: tui.View<Action>) {
                 lights(a, mut v, p)
             } else if a.screen == .Keyboard {
                 keyboard(a, mut v, p)
+            } else if a.screen == .Scenes {
+                scenes(a, mut v, p)
+            } else if a.screen == .Power {
+                power(a, mut v, p)
             } else {
                 v.text("This screen isn't built yet.", foreground: p.fg, background: p.bg, bold: true)
                 v.text("Until then: venator tui --old", foreground: p.muted, background: p.bg)
@@ -166,5 +173,6 @@ pub fn draw(a: App, mut v: tui.View<Action>) {
         status(a, mut v, p)
         footer(a, mut v, p)
     }
+    if a.question is .Some(q) { question(q, mut v, p) }
     if a.help { help(mut v, p) }
 }

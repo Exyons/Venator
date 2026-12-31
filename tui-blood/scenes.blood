@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Finding the themes, designs, animations and saved profiles.
+namespace venator_tui
+
+@derive(Copy, Eq)
+pub enum SceneKind { Theme, Design, Animation, Profile }
+
+pub const KINDS: [SceneKind; 4] = [.Theme, .Design, .Animation, .Profile]
+
+/// `name` is the file's name, without its ending. That is what `venator` takes.
+@derive(Eq)
+pub struct Scene {
+    pub kind: SceneKind
+    pub name: str
+}
+
+/// The profile `venator` keeps by itself and brings back at login.
+pub const LOGIN_PROFILE: str = "default"
+
+pub fn SceneKind.word(k: SceneKind) -> str {
+    match k {
+        .Theme => "theme",
+        .Design => "design",
+        .Animation => "animation",
+        .Profile => "profile",
+    }
+}
+
+/// The folder below the config and share folders, and the file endings.
+priv fn place(k: SceneKind) -> (str, Vec<str>) {
+    match k {
+        .Theme => ("designs/unified", [".json"]),
+        .Design => ("designs", [".json", ".py"]),
+        .Animation => ("animations", [".py"]),
+        .Profile => ("profiles", [".json"]),
+    }
+}
+
+/// The user's own files and the shipped ones. Two files with the same name
+/// are listed once; `venator` then uses the user's.
+pub fn list_scenes(p: Paths) -> Vec<Scene> needs { std.sys.Fs } {
+    let out: Vec<Scene> = []
+    for kind in KINDS {
+        let (folder, endings) = place(kind)
+        let roots: Vec<str> = [p.config.clone()]
+        if kind != .Profile { for dir in p.share { roots.push(dir.clone()) } }
+        let names: Vec<str> = []
+        for root in roots {
+            for file in names_in(std.path.join(root, folder)) {
+                for end in endings {
+                    if !file.ends_with(end) { continue }
+                    let name: str = file[..file.len() - end.len()].clone()
+                    if name.is_empty() || name.starts_with("_") || name == "README" || names.contains(name) { continue }
+                    names.push(move name)
+                }
+            }
+        }
+        names.sort()
+        for name in names { out.push(Scene { kind, name: name.clone() }) }
+    }
+    out
+}
+
+/// The scenes of one kind, or of all, in which every word of `filter` is
+/// part of the name or the kind.
+pub fn matching(list: Vec<Scene>, filter: str, only: Option<SceneKind>) -> Vec<Scene> {
+    let words = std.text.split_whitespace(std.text.lower(filter))
+    let out: Vec<Scene> = []
+    for s in list {
+        let fits = true
+        if only is .Some(k) { fits = s.kind == k }
+        let name = std.text.lower(s.name)
+        for w in words { if !name.contains(w) && !s.kind.word().contains(w) { fits = false } }
+        if fits { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn with_name(move args: Vec<str>, name: str) -> Vec<str> {
+    // Otherwise it would be taken for an option.
+    if name.starts_with("-") { args.push("--") }
+    args.push(name.clone())
+    args
+}
+
+pub fn apply_args(s: Scene) -> Vec<str> {
+    match s.kind {
+        .Theme => with_name(["unified", "apply"], s.name),
+        .Design => with_name(["rgb", "design"], s.name),
+        .Animation => with_name(["rgb", "animate"], s.name),
+        .Profile => profile_args("load", s.name),
+    }
+}
+
+/// `verb` is `load`, `save` or `delete`.
+pub fn profile_args(verb: str, name: str) -> Vec<str> { with_name(["profile", verb.clone()], name) }
+
+/// Why a new profile can't have this name, if it can't.
+pub fn bad_profile_name(name: str) -> Option<str> {
+    if name == LOGIN_PROFILE { return .Some("'default' is saved by itself after every change. Choose another name.") }
+    if name.contains("/") || name.starts_with(".") || name.starts_with("_") || name.starts_with("-") {
+        return .Some("A name can't contain / or start with a dot, dash or underscore.")
+    }
+    .None
+}
+
+const NAME_WIDTH: u64 = 28
+
+/// Characters that could change the screen instead of being shown.
+priv fn unsafe_char(code: u32) -> bool {
+    code < 32 || (code >= 127 && code < 160) || (code >= 0x200B && code <= 0x200F) || (code >= 0x2028 && code <= 0x202E)
+        || (code >= 0x2060 && code <= 0x206F) || code == 0xFEFF
+}
+
+/// A file name for showing: no control characters, and not too long.
+pub fn safe_name(name: str) -> str {
+    let out = ""
+    for c in std.text.chars(name) {
+        let code: u32 = c
+        if unsafe_char(code) { out.push("?") } else { std.text.push_char(mut out, c) }
+    }
+    if std.text.str_width(out) <= NAME_WIDTH { return out }
+    let short = ""
+    for c in std.text.chars(out) {
+        if std.text.str_width(short) + std.text.char_width(c) >= NAME_WIDTH { break }
+        std.text.push_char(mut short, c)
+    }
+    short.push("…")
+    short
+}

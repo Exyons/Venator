@@ -71,7 +71,7 @@ battery, and the power mode row, stay on top of all of them.
    │ ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ │      left   mid   right
    └─────────────────────────────┘
  ──────────────────────────────────────────────────────────────
-   COLOUR  #c800ff   ■ ■ ■ ■ ■ ■ recent       [x] change both
+   COLOUR  #c800ff   ■ ■ ■ ■ ■ ■ recent
    hue         ━━━━━━━━━━━━━●━━━━
    saturation  ━━━━━━━━━━━━━━━━━●
    brightness  ━━━━━━━━━━━━●━━━━━
@@ -81,11 +81,12 @@ battery, and the power mode row, stay on top of all of them.
 ```
 
 1. **Lights.** Pick a target (keyboard, whole lightbar, one zone, or selected
-   keys), then colour, brightness and effect. "Change both" sends the colour to
-   the keyboard and lightbar together. Speed appears for moving effects and
-   direction for the rainbow. Clicking or dragging over keys in the preview
+   keys), then colour, brightness and effect. Speed appears for moving effects
+   and direction for the rainbow. Clicking or dragging over keys in the preview
    selects them for painting; this replaces the Paint Keys tab.
-2. **Scenes.** One list with a filter: unified themes, designs, animations and
+2. **Scenes.** Colour, brightness, speed and effect for the keyboard and
+   lightbar together, with only the effects both have. Below it, one list with
+   a filter: unified themes, designs, animations and
    saved profiles. Enter applies. Profiles can be saved, loaded and deleted.
 3. **Power.** Modes, the separate charger and battery choices (with Advanced),
    detach and attach other power managers, fans and all temperatures.

@@ -35,7 +35,7 @@ test "Lights fits every size" {
         let a = ready()
         a.resize(size.0, size.1)
         let t = screen_of(a, size.0, size.1)
-        for text in ["Eco", "Quiet", "Balanced", "Performance", "Turbo", "#c800ff", "hue", "Keyboard", "Lightbar", "Both", "middle", "breathing", "System"] {
+        for text in ["Eco", "Quiet", "Balanced", "Performance", "Turbo", "#c800ff", "hue", "Keyboard", "Lightbar", "middle", "breathing", "System"] {
             if !t.contains(text) { std.sys.Stdio.eprintln("$text missing:\n${t.text()}") }
             assert t.contains(text)
         }
@@ -240,9 +240,7 @@ test "what is being changed is written out and marked" {
     show(mut t, a)
     assert t.contains("of the whole lightbar")
     assert t.contains("▶ left") && t.contains("▶ middle") && t.contains("▶ right")
-    let _ = a.act(.ToggleBoth, 0)
-    show(mut t, a)
-    assert t.contains("[Both]") && t.contains("▶ keyboard") && t.contains("▶ left")
+    assert !t.contains("Both")
 }
 
 test "a zone can be clicked anywhere on its block" {
@@ -321,14 +319,14 @@ test "the help window opens and closes" {
     let t = screen_of(a, 60, 20)
     a.resize(60, 20)
     show(mut t, a)
-    assert t.contains("change both")
+    assert t.contains("find, save")
     assert action_for(key('x'), a, mut t.rt) == .Some(Action.Help)
 }
 
 test "Enter right after opening doesn't change the power mode" {
     let a = ready()
     let t = screen_of(a, 80, 40)
-    start_focus(mut t.rt)
+    start_focus(a, mut t.rt)
     show(mut t, a)
     assert action_for(key(terminal.KEY_ENTER), a, mut t.rt) == .None
     assert action_for(key(terminal.KEY_RIGHT), a, mut t.rt) == .Some(Action.Adjust { slider: .Hue, by: 1 })

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Scenes screen: everything that can be applied with one click.
+namespace venator_tui
+
+priv fn kind_heading(k: SceneKind) -> str {
+    match k {
+        .Theme => "THEMES",
+        .Design => "DESIGNS",
+        .Animation => "ANIMATIONS",
+        .Profile => "PROFILES",
+    }
+}
+
+priv fn explain(k: SceneKind) -> str {
+    match k {
+        .Theme => "ready-made looks for both",
+        .Design => "a colour for every key",
+        .Animation => "keeps running after you quit",
+        .Profile => "saved by you; default comes back at login",
+    }
+}
+
+priv fn filter_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "SHOW")
+        chip(mut v, p, Chip { key: "show-all", label: "all", on: a.only.is_none(), action: .ShowKind { kind: .None } })
+        for k in KINDS { chip(mut v, p, Chip { key: "show-${k.word()}", label: "${k.word()}s", on: a.only == .Some(k), action: .ShowKind { kind: .Some(k) } }) }
+    }
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "FIND")
+        if a.typing is .Some(t) {
+            if t.field == .Filter {
+                v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+                return
+            }
+        }
+        chip(mut v, p, Chip { key: "find", label: if a.filter.is_empty() { "type a name…  /" } else { safe_name(a.filter) }, on: !a.filter.is_empty(), action: .StartFilter })
+        if !a.filter.is_empty() { chip(mut v, p, Chip { key: "find-clear", label: "clear", on: false, action: .ClearFilter }) }
+    }
+}
+
+/// One kind of scene. A saved profile can also be deleted.
+priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list: Vec<Scene>, width: u16) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        v.text(kind_heading(kind), foreground: p.accent, background: p.bg, bold: true)
+        v.text(explain(kind), foreground: p.muted, background: p.bg)
+    }
+    let chips: Vec<Chip> = []
+    for s in list {
+        let on = a.scene == .Some(s.clone())
+        chips.push(Chip { key: "${kind.word()}-${s.name}", label: safe_name(s.name), on, action: .Apply { scene: s.clone() } })
+        if kind == .Profile && s.name != LOGIN_PROFILE { chips.push(Chip { key: "delete-${s.name}", label: "×", on: false, action: .AskDelete { name: s.name.clone() } }) }
+    }
+    for r in chip_rows(chips, width) {
+        v.row(width: .Fill, height: .fixed(1)) { mut v => for i in r.0..r.1 { chip(mut v, p, chips[i]) } }
+    }
+}
+
+priv fn bottom_row(a: App, mut v: tui.View<Action>, p: Palette) {
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        if a.typing is .Some(t) {
+            if t.field == .Profile {
+                v.text("name", foreground: p.accent, background: p.bg, bold: true)
+                v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
+                return
+            }
+        }
+        if a.kb.is_some() { chip(mut v, p, Chip { key: "save", label: "Save the keyboard as a profile…  s", on: false, action: .StartSave }) }
+        chip(mut v, p, Chip { key: "folder", label: "Open my folder  o", on: false, action: .OpenFolder })
+    }
+}
+
+pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    let roomy = a.rows >= 26
+    let finding = !a.filter.is_empty() || a.only.is_some()
+    if a.typing is .Some(t) { if t.field == .Filter { finding = true } }
+    v.col(width: .fixed(width), height: .Hug) { mut v =>
+        if a.both() && !finding {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+                v.text("BOTH TOGETHER", foreground: p.accent, background: p.bg, bold: true)
+                v.text("one look for keyboard and lightbar", foreground: p.muted, background: p.bg)
+            }
+            controls(a, mut v, p, width, false)
+            v.spacer(.fixed(1), .fixed(1))
+        }
+        filter_row(a, mut v, p)
+        v.spacer(.fixed(1), .fixed(1))
+        let shown = a.shown()
+        if shown.is_empty() && a.listed {
+            v.text(if a.scenes.is_empty() { "No scenes found. Install Venator again to get the ones it comes with." } else { "Nothing matches." }
+                foreground: p.fg, background: p.bg, width: .Fill)
+            v.spacer(.fixed(1), .fixed(1))
+        }
+        for kind in KINDS {
+            let list = matching(shown, "", .Some(kind))
+            if list.is_empty() { continue }
+            group(a, mut v, p, kind, list, width)
+            if roomy { v.spacer(.fixed(1), .fixed(1)) }
+        }
+        bottom_row(a, mut v, p)
+    }
+}
+
+/// Asks before something is lost.
+pub fn question(q: Question, mut v: tui.View<Action>, p: Palette) {
+    let (text, yes) = match q {
+        .Delete { name } => ("Delete the profile “${safe_name(name)}”?", "Delete it  y"),
+        .Replace { name } => ("Replace the profile “${safe_name(name)}”?", "Replace it  y"),
+    }
+    v.overlay("question", width: .fixed(54), height: .Hug, border: .Rounded, border_color: p.accent, background: p.bg, padding: tui.Insets.xy(2, 1)) { mut v =>
+        v.text(text, foreground: p.fg, background: p.bg, bold: true, width: .Fill)
+        v.spacer(.fixed(1), .fixed(1))
+        v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+            chip(mut v, p, Chip { key: "answer-yes", label: move yes, on: false, action: .Answer { yes: true } })
+            chip(mut v, p, Chip { key: "answer-no", label: "Keep it  n", on: false, action: .Answer { yes: false } })
+        }
+    }
+}

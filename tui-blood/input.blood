@@ -105,8 +105,30 @@ priv fn focused_slider(rt: tui.Runtime<Action>) -> Option<Slider> {
     .None
 }
 
-/// Starts on the hue slider, where a stray Enter does nothing.
-pub fn start_focus(mut rt: tui.Runtime<Action>) {
+/// Focuses the first button in the scrolling part that does this.
+priv fn focus_action(wanted: Action, mut rt: tui.Runtime<Action>) {
+    for i in 0..rt.view.decl.len() {
+        let m = rt.view.decl.msg_idx[i]
+        if m < 0 { continue }
+        if rt.msg_at(m.to_u32()) == .Some(wanted.clone()) {
+            let id = rt.view.decl.id[i]
+            let _ = rt.focus.set(rt.view.decl, id)
+            rt.mark_dirty()
+            return
+        }
+    }
+}
+
+/// Starts each screen where a stray Enter changes nothing.
+pub fn start_focus(a: App, mut rt: tui.Runtime<Action>) {
+    if a.screen == .Scenes && canvas_of(rt, TAG_HUE).is_none() {
+        focus_action(Action.ShowKind { kind: a.only }, mut rt)
+        return
+    }
+    if a.screen == .Power {
+        focus_action(Action.Policy { battery: false, name: a.policy(false) }, mut rt)
+        return
+    }
     for slot in rt.view.decl.canvases {
         if slot.tag == TAG_HUE {
             let id = slot.id
@@ -155,9 +177,9 @@ priv fn key_action(code: u32, mods: u8, a: App, mut rt: tui.Runtime<Action>) -> 
         if focused_slider(rt) is .Some(s) { return .Some(.Adjust { slider: s, by }) }
         return move_focus(by < 0, a, mut rt)
     }
-    if code == terminal.KEY_ESCAPE { return .Some(.Quit) }
-    let lights = a.screen == .Lights
-    let colours = lights || a.screen == .Keyboard
+    let scenes = a.screen == .Scenes
+    if code == terminal.KEY_ESCAPE { return .Some(if scenes && !a.filter.is_empty() { .ClearFilter } else { .Quit }) }
+    let colours = a.screen == .Lights || a.screen == .Keyboard || a.both()
     match code {
         '1' => .Some(.Go { screen: .Lights }),
         '2' => .Some(.Go { screen: .Keyboard }),
@@ -170,7 +192,9 @@ priv fn key_action(code: u32, mods: u8, a: App, mut rt: tui.Runtime<Action>) -> 
         '?' => .Some(.Help),
         '#' => if colours && (a.kb.is_some() || a.bar.is_some()) { .Some(.StartHex) } else { .None },
         'k' => if a.screen == .Keyboard && a.kb.is_some() && !a.keymap.cells.is_empty() { .Some(.StartKeys) } else { .None },
-        'b' => if lights && a.kb.is_some() && a.bar.is_some() { .Some(.ToggleBoth) } else { .None },
+        '/' => if scenes { .Some(.StartFilter) } else { .None },
+        's' => if scenes && a.kb.is_some() { .Some(.StartSave) } else { .None },
+        'o' => if scenes { .Some(.OpenFolder) } else { .None },
         'p' => {
             focus_power(a, mut rt)
             .None
@@ -185,6 +209,11 @@ pub fn action_for(ev: terminal.Event, a: App, mut rt: tui.Runtime<Action>) -> Op
         if kind == terminal.KEY_RELEASE { return .None }
         if (mods & terminal.MOD_CTRL) != 0 && code == 'c' { return .Some(.Quit) }
         if a.help { return .Some(.Help) }
+        if a.question.is_some() {
+            if code == 'y' { return .Some(.Answer { yes: true }) }
+            if code == 'n' || code == terminal.KEY_ESCAPE { return .Some(.Answer { yes: false }) }
+            return .None
+        }
         if a.typing.is_some() { return typing_action(code, mods) }
         if code == terminal.KEY_ENTER || code == 32 {
             let .Some(ix) = rt.route_event(ev) else { return .None }
@@ -193,9 +222,15 @@ pub fn action_for(ev: terminal.Event, a: App, mut rt: tui.Runtime<Action>) -> Op
         return key_action(code, mods, a, mut rt)
     }
     if ev is .Mouse { kind, col, row, .. } {
+        if a.question.is_some() && kind != terminal.MOUSE_PRESS { return .None }
         if kind == terminal.MOUSE_SCROLL_UP { return scroll_by(-3, a, rt) }
         if kind == terminal.MOUSE_SCROLL_DOWN { return scroll_by(3, a, rt) }
         if a.help { return if kind == terminal.MOUSE_PRESS { .Some(.Help) } else { .None } }
+        if a.question.is_some() {
+            let .Some(ix) = rt.route_event(ev) else { return .None }
+            let .Some(answer) = rt.msg_at(ix) else { return .None }
+            return if answer is .Answer { .. } { .Some(answer) } else { .None }
+        }
         // A drag in progress goes on to its slider, wherever the mouse is.
         let dragging = a.drag.is_some() || a.key_drag.is_some()
         if !dragging { if rt.route_event(ev) is .Some(ix) { return rt.msg_at(ix) } }

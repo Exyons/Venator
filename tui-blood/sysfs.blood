@@ -11,6 +11,15 @@ pub struct Paths {
     pub cache: str
     pub share: Vec<str>
     pub cli: str
+    /// Where systemd keeps the services an administrator changed.
+    pub units: str
+}
+
+/// The power mode for each power source, as `venator` stores it.
+@derive(Eq)
+pub struct Policy {
+    pub ac: str
+    pub battery: str
 }
 
 @derive(Eq)
@@ -58,6 +67,10 @@ pub struct State {
     pub overdrive: Option<bool>
     /// A `venator` animation is painting the keyboard.
     pub animation: bool
+    pub policy: Policy
+    /// Other programs that change the power mode: true if running, false if
+    /// blocked from running.
+    pub managers: Vec<(str, bool)>
 }
 
 /// The real locations. Each part can be replaced for testing.
@@ -72,6 +85,7 @@ pub fn system_paths() -> Paths needs { std.sys.Env } {
         cache: std.sys.Env.var("VENATOR_CACHE") ?? std.path.join(home, ".cache/venator")
         share: move share
         cli: std.sys.Env.var("VENATOR_CLI") ?? "venator"
+        units: std.sys.Env.var("VENATOR_UNITS") ?? "/etc/systemd/system"
     }
 }
 
@@ -274,6 +288,42 @@ priv fn animation_running(p: Paths) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// The modes that are kind enough to the battery.
+pub fn battery_safe(raw: str) -> bool { raw == "low-power" || raw == "quiet" || raw == "balanced" }
+
+priv fn policy_defaults() -> Policy { Policy { ac: "balanced", battery: "quiet" } }
+
+priv fn parse_policy(text: str) -> Policy fails { std.json.Bad } {
+    let usual = policy_defaults()
+    let c = std.json.Cursor.new(text)
+    let ac = c.str_or("ac", usual.ac)?
+    Policy { ac: move ac, battery: c.str_or("battery", usual.battery)? }
+}
+
+/// A missing or damaged file means the same as for `venator`.
+priv fn read_policy(p: Paths) -> Policy needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(p.config, "power-policy.json"))
+    let .Some(t) = text else { return policy_defaults() }
+    parse_policy(t) ?? policy_defaults()
+}
+
+/// The same list as in `venator`.
+const MANAGERS: [str; 5] = ["power-profiles-daemon", "tuned", "auto-cpufreq", "system76-power", "tlp"]
+
+priv fn read_managers(p: Paths) -> Vec<(str, bool)> needs { std.sys.Fs } {
+    let out: Vec<(str, bool)> = []
+    for name in MANAGERS {
+        // A running service has a group; a blocked one an empty file.
+        if std.sys.Fs.exists(std.path.join(p.sys, "fs/cgroup/system.slice/$name.service")) ?? false {
+            out.push((name.clone(), true))
+            continue
+        }
+        let unit: Option<str> = try std.sys.Fs.read_text(std.path.join(p.units, "$name.service"))
+        if unit is .Some(text) { if text.trim().is_empty() { out.push((name.clone(), false)) } }
+    }
+    out
+}
+
 pub fn read_state(p: Paths) -> State needs { std.sys.Fs } { read_with(p, .None, true) }
 
 /// Like `read_state`, but keeps the values that only `venator` changes. The
@@ -324,5 +374,7 @@ priv fn read_with(p: Paths, last: Option<State>, read_profile: bool) -> State ne
         temps: move temps
         overdrive: if last is .Some(old) { old.overdrive } else { read_flag(std.path.join(class, "gaming0"), "lcd_overdrive") }
         animation: animation_running(p)
+        policy: read_policy(p)
+        managers: if last is .Some(old) { old.managers.clone() } else { read_managers(p) }
     }
 }

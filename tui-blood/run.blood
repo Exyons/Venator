@@ -12,7 +12,12 @@ const QUIT_LIMIT_NS: u64 = 3_000_000_000
 enum Chore {
     Command { job: Job }
     Prefs { prefs: Prefs }
+    Folder
 }
+
+/// What the reader thread can be asked for.
+@derive(Copy, Eq)
+enum Ask { Hardware, Scenes }
 
 /// What went wrong with a write, in words that help.
 priv fn write_error(e: std.sys.IoError) -> str {
@@ -31,16 +36,56 @@ priv fn keep_prefs(p: Paths, prefs: Prefs) needs { std.sys.Fs } {
     }
 }
 
+/// Opens the user's folder in the file manager, which goes on by itself.
+priv fn open_folder(p: Paths) needs { std.sys.Fs, std.sys.Process } {
+    // Show where each kind of file goes.
+    for name in ["designs/unified", "animations"] {
+        match try std.sys.Fs.make_dir_all(std.path.join(p.config, name)) {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+    }
+    let cmd = std.sys.command("setsid")
+    cmd.args = ["-f", "xdg-open", p.config.clone()]
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    // The path is on screen too, for when there is no file manager.
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+/// Runs a `venator` command in the terminal, where it can ask for a password.
+priv fn hand_over(cli: str, args: Vec<str>) needs { std.sys.Process, std.sys.ProcSys } {
+    // Ctrl-C is for the command. `env` undoes that for the command itself.
+    let before = std.sys.ProcSys.signal(std.os.SIGINT, std.sys.SIG_IGN)
+    let script = "trap : INT; echo; echo 'This changes a system service, so it needs your password.'; \"$$@\"; echo; printf 'Press Enter to go back to Venator. '; read -r _"
+    let argv: Vec<std.bytes.Bytes> = []
+    for part in ["env", "--default-signal=INT", "sh", "-c", script, "sh", cli.clone()] { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
+    for part in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(part))) }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    // The next reading shows whether it worked.
+    match try std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+    let _ = std.sys.ProcSys.signal(std.os.SIGINT, before)
+}
+
 /// Reads the hardware every second, the power mode every two, and reports
-/// what changed. A message in
-/// `ask` makes it read, and report, at once.
-priv fn reader_loop(p: Paths, first: State, ask: std.sync.Channel<bool>, report: State -> ()) needs { std.sys.Fs } {
+/// what changed. A message in `ask` makes it read, and report, at once.
+priv fn reader_loop(p: Paths, first: State, ask: std.sync.Channel<Ask>, report: State -> (), found: Vec<Scene> -> ()) needs { std.sys.Fs } {
     let last = first.clone()
     let quick: u32 = 0
     while true {
         let forced = false
         match ask.recv_timeout(READ_EVERY_NS) {
-            .Ok(_) => forced = true,
+            .Ok(.Hardware) => forced = true,
+            .Ok(.Scenes) => {
+                found(list_scenes(p))
+                continue
+            },
             .Err(.Timeout) => (),
             .Err(.Closed) => break,
         }
@@ -57,7 +102,7 @@ priv fn earliest(a: u64, b: u64) -> u64 { if a == 0 { b } else if b == 0 { a } e
 
 /// Runs the interface. Returns the exit status.
 pub fn run(p: Paths) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
             terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
     let first = read_state(p)
     let app = App.new(first, load_prefs(p), load_keymap(p))
@@ -66,7 +111,7 @@ pub fn run(p: Paths) -> u8
     defer terminal.WakeChannel.close(move wake)
     // 0 means unbounded: sending never waits.
     let inbox = std.sync.Channel.new<Event>(0)
-    let ask = std.sync.Channel.new<bool>(0)
+    let ask = std.sync.Channel.new<Ask>(0)
     let chores = std.sync.Channel.new<Chore>(0)
     let kb_live = std.sync.Channel.new<Live<KbLive>>(0)
     let bar_live = std.sync.Channel.new<Live<BarLive>>(0)
@@ -75,6 +120,9 @@ pub fn run(p: Paths) -> u8
         let reader = fork {
             reader_loop(p, first, ask, { state =>
                 let _ = inbox.try_send(Event.Read { state: state.clone() })
+                let _ = waker.wake()
+            }, { list =>
+                let _ = inbox.try_send(Event.Scenes { list: list.clone() })
                 let _ = waker.wake()
             })
         }
@@ -106,15 +154,16 @@ pub fn run(p: Paths) -> u8
                     .Ok(.Command { job }) => {
                         let _ = inbox.try_send(Event.Finished { done: run_job(p.cli, job.args) })
                         // The next reading shows what the command did.
-                        let _ = ask.try_send(true)
+                        let _ = ask.try_send(.Hardware)
                         let _ = waker.wake()
                     },
                     .Ok(.Prefs { prefs }) => keep_prefs(p, prefs),
+                    .Ok(.Folder) => open_folder(p),
                     .Err(_) => break,
                 }
             }
         }
-        status = interface(mut app, wake, inbox, chores, kb_live, bar_live)
+        status = interface(mut app, p.cli, wake, inbox, ask, chores, kb_live, bar_live)
         if !app.queue.is_empty() {
             // A command hangs. Waiting for its thread would hold the shell.
             keep_prefs(p, app.prefs)
@@ -142,12 +191,14 @@ pub fn run(p: Paths) -> u8
 /// Draws and handles input until the user quits.
 priv fn interface(
     mut app: App,
+    cli: str,
     wake: terminal.WakeChannel,
     inbox: std.sync.Channel<Event>,
+    ask: std.sync.Channel<Ask>,
     chores: std.sync.Channel<Chore>,
     kb_live: std.sync.Channel<Live<KbLive>>,
     bar_live: std.sync.Channel<Live<BarLive>>,
-) -> u8 needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let config = tui.RunConfig { title: "Venator" }
     let rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let h = tui.open_host(config)
@@ -163,7 +214,8 @@ priv fn interface(
     let events = Vec.with_capacity<terminal.Event>(64)
     let status: u8 = 0
     let quit = false
-    let focused = false
+    // The screen that last got its starting focus.
+    let focused: Option<Screen> = .None
     let give_up: u64 = 0
     let next_frame: u64 = 0
 
@@ -176,9 +228,9 @@ priv fn interface(
         let now = h.now()
         if rt.is_dirty() && now >= next_frame {
             let _ = rt.render_with_canvas(now, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
-            if !focused {
-                focused = true
-                start_focus(mut rt)
+            if focused != .Some(app.screen) {
+                focused = .Some(app.screen)
+                start_focus(app, mut rt)
             }
             if !rt.flush(mut h) {
                 status = 1
@@ -242,6 +294,21 @@ priv fn interface(
                 .LiveLightbar { live } => { let _ = bar_live.try_send(live.clone()) },
                 .Run { job } => { let _ = chores.try_send(Chore.Command { job: job.clone() }) },
                 .SavePrefs => { let _ = chores.try_send(Chore.Prefs { prefs: app.prefs.clone() }) },
+                .ListScenes => { let _ = ask.try_send(.Scenes) },
+                .OpenFolder => { let _ = chores.try_send(Chore.Folder) },
+                .Foreground { args } => {
+                    let _ = terminal.Host.close(move h)
+                    hand_over(cli, args)
+                    let _ = inbox.try_send(Event.Finished { done: Done { args: args.clone(), error: .None } })
+                    let _ = ask.try_send(.Hardware)
+                    // Nothing of the old screen is left, so start over.
+                    h = tui.open_host(config)
+                    rt = tui.Runtime.new<Action>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+                    let ws = h.size()
+                    if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
+                    focused = .None
+                    next_frame = 0
+                },
                 .Quit => quit = true,
             }
         }

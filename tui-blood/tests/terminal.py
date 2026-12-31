@@ -62,8 +62,20 @@ def fake_machine(root):
     put("sys/class/power_supply/AC/online", "1\n")
     put("sys/class/hwmon/hwmon0/name", "acer\n")
     put("sys/class/hwmon/hwmon0/temp1_input", "48000\n")
+    manager = "sys/fs/cgroup/system.slice/power-profiles-daemon.service"
+    (root / manager).mkdir(parents=True)
+    for folder in ("config/profiles", "units"):
+        (root / folder).mkdir(parents=True)
+    put("bin/xdg-open", f'#!/bin/sh\necho "xdg-open $*" >> "{root}/log"\n')
+    (root / "bin/xdg-open").chmod(0o755)
     put("venator", '#!/bin/sh\n'
         f'echo "$*" >> "{root}/log"\n'
+        # Asks on the terminal itself, as sudo does.
+        'if [ "$2" = --detach-ppd ]; then\n'
+        '  printf "password: " > /dev/tty; read -r x < /dev/tty\n'
+        f'  echo "got $x" >> "{root}/log"; rmdir "{root}/{manager}"; : > "{root}/units/power-profiles-daemon.service"\n'
+        '  exit 0\nfi\n'
+        f'[ "$1 $2" = "profile save" ] && : > "{root}/config/profiles/$3.json"\n'
         f'[ "$1" = power ] && echo "$2" > "{root}/sys/firmware/acpi/platform_profile"\n'
         # The driver reports what it was last set to.
         f'cd "{root}/{bar}"\n'
@@ -82,7 +94,8 @@ class Tui:
         env.update(TERM="xterm-256color", COLORTERM="truecolor",
                    VENATOR_SYS=str(root / "sys"), VENATOR_CONFIG=str(root / "config"),
                    VENATOR_CACHE=str(root / "cache"), VENATOR_CLI=str(root / "venator"),
-                   VENATOR_SHARE=str(HERE.parent.parent / "cli"))
+                   VENATOR_SHARE=str(HERE.parent.parent / "cli"), VENATOR_UNITS=str(root / "units"),
+                   PATH=f"{root / 'bin'}:{os.environ['PATH']}")
         self.start = time.monotonic()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -153,6 +166,8 @@ def slider_row(tui, word=b"hue"):
             row += 1
         elif m.group(0).endswith(b"H"):
             row = int(m.group(1) or 1)
+        elif m.group(0).endswith(b"B"):
+            row += int(m.group(0)[2:-1] or 1)
     return 0
 
 
@@ -287,7 +302,95 @@ def zones(program, root):
     tui.finish()
 
 
-PARTS = {"zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
+def scenes(program, root):
+    log = root / "log"
+
+    def last():
+        return (log.read_text().splitlines() or [""])[-1]
+
+    tui = started(program, root)
+    t = time.monotonic()
+    tui.send(b"3")
+    shown = plain(tui.read(1, until=b"wasd_pulse"))
+    check("scenes listed", "cyber-mauve" in shown and "wasd_pulse" in shown, f"{(time.monotonic() - t) * 1000:.0f} ms")
+    tui.send(b"/comet\r")
+    tui.read(0.4)
+    check("finding and applying a scene", last() == "rgb animate comet", last())
+    tui.send(b"\x1b")
+    tui.read(0.3)
+    tui.send(b"smy look\r")
+    shown = plain(tui.read(1.5, until="×".encode()))
+    check("saving a profile", last() == "profile save my look" and "my look" in shown, last())
+    tui.send(b"o")
+    tui.read(0.5)
+    check("opening the folder", last() == f"xdg-open {root / 'config'}", last())
+    tui.send(b"q")
+    check("quits from Scenes", tui.finish() == 0)
+
+
+def password(program, root):
+    """A command that needs a password gets the terminal, then gives it back."""
+    log = root / "log"
+    tui = started(program, root)
+
+    def stop_managers():
+        tui.send(b"4")
+        tui.read(0.5)
+        row = slider_row(tui, b"Stop it")
+        tui.out = b""
+        tui.send(f"\x1b[<0;4;{row}M\x1b[<0;4;{row}m".encode())
+        tui.read(2, until=b"password: ")
+
+    stop_managers()
+    check("the interface steps aside", restored(b"\x1b[?1049h\x1b[?1003h" + tui.out) and b"password: " in tui.out)
+    tui.send(b"\x03")
+    tui.read(1, until=b"Press Enter")
+    check("Ctrl-C stops the command only", "got" not in log.read_text() and b"Press Enter" in tui.out)
+    tui.send(b"\n")
+    check("and comes back", b"POWER" in tui.read(2, until=b"System"))
+    tui.read(0.3)
+    tui.send(b"1")
+    tui.read(0.3)
+    stop_managers()
+    tui.send(b"secret\n")
+    tui.read(1, until=b"Press Enter")
+    check("the password reaches the command", log.read_text().splitlines()[-1] == "got secret")
+    tui.out = b""
+    tui.send(b"\n")
+    tui.read(2, until=b"Allow it again")
+    check("the result shows", "stopped by Venator" in plain(tui.out))
+    tui.send(b"\x03")
+    check("Ctrl-C still quits after that", tui.finish() == 0 and restored(tui.out))
+
+
+def both(program, root):
+    """An effect chosen on Scenes reaches the keyboard and the lightbar."""
+    (root / "sys/class/power_supply/AC/online").write_text("0\n")
+    log = root / "log"
+    tui = started(program, root)
+
+    def click(x, y):
+        tui.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+        tui.read(0.6)
+
+    turbo = slider_row(tui, b"Turbo")
+    # Lights has the same words, so only look at what Scenes draws.
+    tui.out = b""
+    tui.send(b"3")
+    tui.read(0.5)
+    click(32, slider_row(tui, b"breathing"))
+    saves = log.read_text().splitlines()
+    check("both are saved", len(saves) == 2 and saves[0].startswith("rgb effect breathing --color #c800ff")
+          and saves[1].startswith("lightbar set --mode breathing --color c800ff"), repr(saves))
+    live = [(root / f"sys/class/venator/{f}").read_text().split() for f in ("keyboard0/mode", "lightbar0/set")]
+    check("both are lit", live[0] == ["breathing"] and live[1][:1] == ["1"] and live[1][3:] == ["200", "0", "255"], repr(live))
+    click(31, turbo)
+    check("Turbo is locked on battery", len(log.read_text().splitlines()) == 2 and "Advanced" in plain(tui.out))
+    tui.send(b"q")
+    tui.finish()
+
+
+PARTS = {"both": both, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
 
 
 def main():

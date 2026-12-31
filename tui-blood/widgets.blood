@@ -37,16 +37,18 @@ pub struct Chip {
     pub label: str
     pub on: bool
     pub action: Action
+    /// Can't be chosen now; clicking it says why.
+    pub dim: bool = false
 }
 
-pub fn Chip.width(c: Chip) -> u16 { (std.text.char_count(c.label) + 2).to_u16() }
+pub fn Chip.width(c: Chip) -> u16 { (std.text.str_width(c.label) + 2).to_u16() }
 
 /// A choice. The active one is filled, and in brackets so it doesn't rely on
 /// colour.
 pub fn chip(mut v: tui.View<Action>, p: Palette, c: Chip) {
     let focused = v.is_focused(v.child_id(c.key))
     v.button(c.key, if c.on { "[${c.label}]" } else { " ${c.label} " }, c.action.clone(),
-        padding: tui.Insets.zero(), foreground: if c.on { p.on_accent } else { p.fg }
+        padding: tui.Insets.zero(), foreground: if c.on { p.on_accent } else if c.dim { p.muted } else { p.fg }
         background: if c.on { p.accent } else if focused { p.line } else { p.bg }, bold: c.on || focused, underline: focused)
 }
 

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The Power screen: automatic modes, other power managers, fans and
+// temperatures. The mode for right now is in the header.
+namespace venator_tui
+
+const BAR: u64 = 30
+const FAN_FULL: u64 = 6000
+const VALUE_WIDTH: u16 = 10
+
+/// How many of `width` cells a fan's speed fills.
+pub fn fan_bar(rpm: u32, width: u64) -> u64 {
+    if rpm == 0 { return 0 }
+    std.num.max(1, std.num.min(width, (rpm.to_u64() * width + FAN_FULL / 2) / FAN_FULL))
+}
+
+/// The colour of a temperature: amber from 80°, red from 90°.
+pub fn heat(t: i32, p: Palette) -> ui.tokens.PackedColor { if t >= 90 { p.error } else if t >= 80 { p.warn } else { p.fg } }
+
+priv fn heading(mut v: tui.View<Action>, p: Palette, text: str) { v.text(text, foreground: p.accent, background: p.bg, bold: true) }
+
+/// A name, a value and a bar.
+priv fn meter(mut v: tui.View<Action>, p: Palette, name: str, value: str, filled: u64, ink: ui.tokens.PackedColor) {
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        v.text(name, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH + 2))
+        v.text(value, foreground: ink, background: p.bg, width: .fixed(VALUE_WIDTH))
+        let on = ""
+        let off = ""
+        for i in 0..BAR { if i < filled { on.push("━") } else { off.push("━") } }
+        v.rich { mut v =>
+            v.span(on, foreground: ink, background: p.bg)
+            v.span(off, foreground: p.line, background: p.bg)
+        }
+    }
+}
+
+priv fn choices(a: App, mut v: tui.View<Action>, p: Palette, name: str, battery: bool, width: u16) {
+    let now = a.policy(battery)
+    let chips: Vec<Chip> = []
+    for raw in a.hw.profiles {
+        if power_name(raw) is .Some(word) {
+            let key = if battery { "battery-$raw" } else { "charger-$raw" }
+            chips.push(Chip { key: move key, label: word.clone(), on: raw == now, action: .Policy { battery, name: raw.clone() }
+                dim: battery && !a.advanced && !battery_safe(raw) })
+        }
+    }
+    chip_group(mut v, p, name, chips, width)
+}
+
+priv fn automatic(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
+    heading(mut v, p, "AUTOMATIC MODE")
+    if a.hw.profiles.is_empty() {
+        v.text("This kernel offers no power modes.", foreground: p.muted, background: p.bg)
+        return
+    }
+    choices(a, mut v, p, "ON CHARGER", false, width)
+    choices(a, mut v, p, "ON BATTERY", true, width)
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        label(mut v, p, "")
+        chip(mut v, p, Chip { key: "advanced", label: "Advanced", on: a.advanced, action: .ToggleAdvanced })
+        v.text(" Performance and Turbo on battery", foreground: p.muted, background: p.bg)
+    }
+}
+
+priv fn managers(a: App, mut v: tui.View<Action>, p: Palette) {
+    heading(mut v, p, "OTHER POWER TOOLS")
+    if a.hw.managers.is_empty() {
+        v.text("There is nothing else changing the power mode.", foreground: p.muted, background: p.bg, width: .Fill)
+        return
+    }
+    let running = false
+    let blocked = false
+    for m in a.hw.managers {
+        if m.1 { running = true } else { blocked = true }
+        v.text(if m.1 { "${m.0} is running and can undo your choice" } else { "${m.0} is stopped by Venator" }
+            foreground: if m.1 { p.warn } else { p.muted }, background: p.bg, width: .Fill)
+    }
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        if running { chip(mut v, p, Chip { key: "managers-stop", label: "Stop it…", on: false, action: .Managers { stop: true } }) }
+        if blocked { chip(mut v, p, Chip { key: "managers-allow", label: "Allow it again…", on: false, action: .Managers { stop: false } }) }
+        v.text("asks for your password", foreground: p.muted, background: p.bg)
+    }
+}
+
+priv fn fan_name(i: u64) -> str {
+    match i {
+        0 => "CPU",
+        1 => "GPU",
+        _ => "fan ${i + 1}",
+    }
+}
+
+priv fn sensor_name(key: str) -> str {
+    match key {
+        "cpu" => "CPU",
+        "gpu" => "GPU",
+        "chassis" => "Chassis",
+        "cpu_pkg" => "CPU package",
+        "nvme" => "SSD",
+        _ => key.clone(),
+    }
+}
+
+priv fn readings(a: App, mut v: tui.View<Action>, p: Palette) {
+    if !a.hw.fans.is_empty() {
+        heading(mut v, p, "FANS")
+        for i in 0..a.hw.fans.len() {
+            let rpm = a.hw.fans[i]
+            meter(mut v, p, fan_name(i), "$rpm rpm", fan_bar(rpm, BAR), p.fg)
+        }
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    if !a.hw.temps.is_empty() {
+        heading(mut v, p, "TEMPERATURES")
+        for t in a.hw.temps {
+            let part = std.num.max(0, std.num.min(100, t.1)).to_u64()
+            meter(mut v, p, sensor_name(t.0), "${t.1}°", part * BAR / 100, heat(t.1, p))
+        }
+    }
+}
+
+pub fn power(a: App, mut v: tui.View<Action>, p: Palette) {
+    let width = content_width(a)
+    if a.cols < 110 {
+        v.col(width: .fixed(width), height: .Hug) { mut v =>
+            automatic(a, mut v, p, width)
+            v.spacer(.fixed(1), .fixed(1))
+            managers(a, mut v, p)
+            v.spacer(.fixed(1), .fixed(1))
+            readings(a, mut v, p)
+        }
+        return
+    }
+    let left: u16 = width - 56
+    v.row(width: .fixed(width), height: .Hug, gap: 2) { mut v =>
+        v.col(width: .fixed(left), height: .Hug) { mut v =>
+            automatic(a, mut v, p, left)
+            v.spacer(.fixed(1), .fixed(1))
+            managers(a, mut v, p)
+        }
+        v.col(width: .Fill, height: .Hug) { mut v => readings(a, mut v, p) }
+    }
+}

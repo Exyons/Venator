@@ -23,7 +23,7 @@ priv fn key_count(cells: Vec<u64>) -> str { if cells.len() == 1 { "1 key" } else
 
 /// The current target in words.
 priv fn target_text(a: App) -> str {
-    if a.both { return "of both" }
+    if a.both() { return "of both" }
     match a.target {
         .Keyboard => "of the keyboard",
         .Lightbar => "of the whole lightbar",
@@ -47,13 +47,12 @@ priv fn block(mut v: tui.View<Action>, p: Palette, key: str, name: str, c: Optio
 }
 
 priv fn targets(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
-    let on_kb = a.both || a.target is .Keyboard
-    let on_bar = a.both || a.on_bar()
+    let on_kb = a.target is .Keyboard
+    let on_bar = a.on_bar()
     v.row(width: .Fill, height: .fixed(1)) { mut v =>
         label(mut v, p, "CHANGE")
-        if a.kb.is_some() { chip(mut v, p, Chip { key: "to-kb", label: "Keyboard", on: on_kb && !a.both, action: .PickTarget { target: .Keyboard } }) }
-        if a.bar.is_some() { chip(mut v, p, Chip { key: "to-bar", label: "Lightbar", on: on_bar && !a.both, action: .PickTarget { target: .Lightbar } }) }
-        if a.kb.is_some() && a.bar.is_some() { chip(mut v, p, Chip { key: "both", label: "Both", on: a.both, action: .ToggleBoth }) }
+        if a.kb.is_some() { chip(mut v, p, Chip { key: "to-kb", label: "Keyboard", on: on_kb, action: .PickTarget { target: .Keyboard } }) }
+        if a.bar.is_some() { chip(mut v, p, Chip { key: "to-bar", label: "Lightbar", on: on_bar, action: .PickTarget { target: .Lightbar } }) }
     }
     if roomy { v.spacer(.fixed(1), .fixed(1)) }
     if a.kb is .Some(kb) {
@@ -72,7 +71,7 @@ priv fn targets(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
             if count == 0 { block(mut v, p, "bar-block", "lightbar: ${bar.mode}", if shown { .Some(bar.color) } else { .None }, on_bar, .Lightbar) }
             for i in 0..count {
                 let target = Target.Zone { index: i }
-                let on = a.both || a.target is .Lightbar || a.target == target
+                let on = a.target is .Lightbar || a.target == target
                 block(mut v, p, "zone-$i", zone_name(i, count), if shown { .Some(zone_colour(bar, i)) } else { .None }, on, target)
             }
         }
@@ -80,7 +79,7 @@ priv fn targets(a: App, mut v: tui.View<Action>, p: Palette, roomy: bool) {
 }
 
 priv fn colour_row(a: App, mut v: tui.View<Action>, p: Palette) {
-    if a.typing is .Some(t) {
+    if a.typing is .Some(t) && (t.field == .Hex || t.field == .Keys) {
         v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
             v.text(if t.field == .Hex { "new colour" } else { "key names" }, foreground: p.accent, background: p.bg, bold: true)
             v.text_untrusted("${t.text}▏", foreground: p.fg, background: p.line, cut: .Left)
@@ -108,14 +107,8 @@ pub fn mode_label(mode: str) -> str { if mode == "perkey" { "painted" } else { m
 
 priv fn effects(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
     let now = a.mode()
-    let names: Vec<str> = []
-    if a.on_bar() {
-        if a.bar is .Some(bar) { for m in bar.modes { names.push(m.1.clone()) } }
-    } else if a.kb is .Some(kb) {
-        names = kb.modes.clone()
-    }
     let chips: Vec<Chip> = []
-    for n in names { chips.push(Chip { key: "fx-$n", label: mode_label(n), on: n == now, action: .Effect { name: n.clone() } }) }
+    for n in a.effects() { chips.push(Chip { key: "fx-$n", label: mode_label(n), on: n == now, action: .Effect { name: n.clone() } }) }
     chip_group(mut v, p, "EFFECT", chips, width)
     if a.has_speed() { slider_row(mut v, p, a, "speed", .Speed) }
     if a.has_direction() {
@@ -129,7 +122,7 @@ priv fn effects(a: App, mut v: tui.View<Action>, p: Palette, width: u16) {
     }
 }
 
-priv fn controls(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
+pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, width: u16, roomy: bool) {
     colour_row(a, mut v, p)
     if roomy { v.spacer(.fixed(1), .fixed(1)) }
     slider_row(mut v, p, a, "hue", .Hue)
@@ -145,7 +138,7 @@ priv fn no_driver(mut v: tui.View<Action>, p: Palette) {
     v.text("If that fails, install it again with: sudo ./install.sh", foreground: p.muted, background: p.bg)
 }
 
-priv fn content_width(a: App) -> u16 { std.num.min(WIDEST, a.cols - 2) }
+pub fn content_width(a: App) -> u16 { std.num.min(WIDEST, a.cols - 2) }
 
 pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
     if a.kb.is_none() && a.bar.is_none() {

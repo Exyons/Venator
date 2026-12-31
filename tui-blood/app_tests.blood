@@ -21,6 +21,7 @@ priv fn machine() -> State {
         battery: Battery { percent: .Some(80), status: "Not charging", limit: .Some(true), calibrating: .Some(false), usb_off: .Some(20), info: [] }
         profile: .Some("balanced"), profiles: move profiles, on_ac: .Some(true)
         fans: [1782, 1763], temps: [("cpu", 48), ("gpu", 44)], overdrive: .Some(false), animation: false
+        policy: Policy { ac: "balanced", battery: "low-power" }, managers: []
     }
 }
 
@@ -38,6 +39,9 @@ priv fn kind_of(e: Effect) -> str {
         .LiveLightbar { .. } => "bar",
         .Run { .. } => "run",
         .SavePrefs => "prefs",
+        .ListScenes => "scenes",
+        .OpenFolder => "folder",
+        .Foreground { .. } => "foreground",
         .Quit => "quit",
     }
 }
@@ -110,8 +114,7 @@ test "arrow keys save after a pause" {
 }
 
 test "change both" {
-    let a = ready()
-    let _ = a.act(.ToggleBoth, 0)
+    let a = at_both()
     let out = a.act(.Hex { text: "#00ff80" }, 0)
     assert count(out, "kb") == 1 && count(out, "bar") == 1
     let (_, first) = a.receive(written(.Keyboard, 1))
@@ -283,6 +286,24 @@ test "power mode" {
     assert a.power() == "balanced"
 }
 
+test "a second power mode before the first has finished" {
+    let a = ready()
+    let _ = a.act(.Power { name: "quiet" }, 0)
+    let _ = a.act(.Power { name: "performance" }, 0)
+    assert runs(a.receive(done(.None)).1) == ["power performance"]
+    assert a.power() == "performance"
+    let _ = a.receive(done(.None))
+    assert a.power() == "performance"
+}
+
+test "another command failing doesn't undo the power mode" {
+    let a = ready()
+    let _ = a.act(.Apply { scene: Scene { kind: .Design, name: "x" } }, 0)
+    let _ = a.act(.Power { name: "performance" }, 0)
+    let _ = a.receive(done(.Some("no such design")))
+    assert a.power() == "performance"
+}
+
 test "speed and direction are saved with the effect" {
     let a = ready()
     let _ = a.act(.Effect { name: "rainbow" }, 0)
@@ -399,9 +420,107 @@ test "changing the screen during a drag saves it and ends it" {
     assert runs(after).len() == 1
 }
 
-test "picking a device ends changing both" {
+test "only Scenes changes both" {
     let a = ready()
-    let _ = a.act(.ToggleBoth, 0)
-    let _ = a.act(.PickTarget { target: .Lightbar }, 0)
-    assert !a.both
+    assert !a.both()
+    let _ = a.act(.PickTarget { target: .Zone { index: 1 } }, 0)
+    let _ = a.act(.Go { screen: .Scenes }, 0)
+    assert a.both() && a.target == Target.Keyboard
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    assert !a.both()
+    let out = a.act(.Hex { text: "#010203" }, 0)
+    assert count(out, "kb") == 1 && count(out, "bar") == 0
+}
+
+test "a drag on Scenes that ends on another screen saves both" {
+    let a = at_both()
+    let out = a.act(.SetSlider { slider: .Hue, at: 0.5 }, 0)
+    assert count(out, "kb") == 1 && count(out, "bar") == 1
+    let _ = a.act(.Go { screen: .Lights }, 0)
+    assert runs(a.receive(written(.Keyboard, 1)).1).len() == 1
+    let _ = a.receive(written(.Lightbar, 1))
+    assert runs(a.receive(done(.None)).1).len() == 1
+}
+
+test "the lightbar goes away on Scenes and comes back" {
+    let a = at_both()
+    let s = machine()
+    s.lightbar = .None
+    let _ = a.receive(Event.Read { state: s.clone() })
+    assert !a.both()
+    s.keyboard = .None
+    s.lightbar = machine().lightbar
+    let _ = a.receive(Event.Read { state: move s })
+    assert !a.both() && a.on_bar()
+    let _ = a.receive(Event.Read { state: machine() })
+    assert a.both() && !a.on_bar()
+}
+
+priv fn at_both() -> App {
+    let a = ready()
+    let _ = a.act(.Go { screen: .Scenes }, 0)
+    a
+}
+
+priv fn bar_mode_of(a: App) -> str { if a.bar is .Some(bar) { bar.mode.clone() } else { "none" } }
+
+test "an effect for both changes and saves both" {
+    let a = at_both()
+    let out = a.act(.Effect { name: "breathing" }, 0)
+    assert count(out, "kb") == 1 && count(out, "bar") == 1
+    assert mode_of(a) == "breathing" && bar_mode_of(a) == "breathing" && a.both()
+    // The colour on screen is the one "of both".
+    let .Some(bar) = a.bar else { fail std.NotFound {} }
+    assert bar.color.hex() == "#c800ff"
+    let (_, first) = a.receive(written(.Keyboard, 1))
+    assert runs(first).len() == 1 && runs(first)[0].starts_with("rgb effect breathing")
+    let _ = a.receive(written(.Lightbar, 1))
+    let last = runs(a.receive(done(.None)).1)
+    assert last.len() == 1 && last[0].starts_with("lightbar set --mode breathing")
+}
+
+test "off for both, and back" {
+    let a = at_both()
+    let _ = a.act(.Effect { name: "off" }, 0)
+    assert mode_of(a) == "off" && bar_mode_of(a) == "off"
+    let _ = a.act(.Effect { name: "static" }, 0)
+    assert mode_of(a) == "static" && bar_mode_of(a) == "static"
+}
+
+test "both only offers effects both have" {
+    let a = at_both()
+    assert a.effects() == ["off", "static", "breathing", "rainbow", "ripple", "neon"]
+    // One that only the keyboard has would leave the lightbar behind.
+    assert a.act(.Effect { name: "snake" }, 0).is_empty()
+    assert mode_of(a) == "static"
+    let b = ready()
+    assert b.effects().contains("snake")
+    let _ = b.act(.PickTarget { target: .Lightbar }, 0)
+    assert b.effects().contains("zones") && !b.effects().contains("snake")
+}
+
+test "the effect is only marked when both show it" {
+    let a = ready()
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    let _ = a.act(.Go { screen: .Scenes }, 0)
+    assert a.mode() == ""
+    let _ = a.act(.Effect { name: "rainbow" }, 0)
+    assert a.mode() == "rainbow" && bar_mode_of(a) == "rainbow"
+}
+
+test "speed for both" {
+    let a = at_both()
+    assert !a.has_speed()
+    let _ = a.act(.Effect { name: "breathing" }, 0)
+    assert a.has_speed()
+    let _ = a.act(.SetSlider { slider: .Speed, at: 1.0 }, 0)
+    let .Some(kb) = a.kb else { fail std.NotFound {} }
+    let .Some(bar) = a.bar else { fail std.NotFound {} }
+    assert kb.speed == .Some(9) && bar.speed == 255
+    // Only the lightbar is moving: the slider is for that.
+    let b = ready()
+    let _ = b.act(.PickTarget { target: .Lightbar }, 0)
+    let _ = b.act(.Effect { name: "breathing" }, 0)
+    let _ = b.act(.Go { screen: .Scenes }, 0)
+    assert b.both() && !b.on_bar() && b.has_speed() && b.slider(.Speed).1 == "5"
 }

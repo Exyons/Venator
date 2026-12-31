@@ -16,6 +16,7 @@ priv fn paths_in(root: str) -> Paths {
         cache: std.path.join(root, "cache")
         share: [std.path.join(root, "share")]
         cli: std.path.join(root, "venator")
+        units: std.path.join(root, "units")
     }
 }
 
