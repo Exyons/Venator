@@ -513,14 +513,21 @@ def switches(program, root):
     check("quit after the logo", tui.finish() == 0)
 
 
-def fans(program, root):
-    """Effects move on Lights and fans on Power, cheaply, and nothing on Battery."""
+def effects(program, root):
+    """Effects move on Lights, cheaply."""
     tui = started(program, root)
     before = tui.cpu()
     drawn = tui.read(4)
     used = (tui.cpu() - before) / 4 * 100
     check("effects move", len(drawn) > 2000, f"{len(drawn) / 4 / 1024:.1f} kB/s")
     check("CPU with effects", used < 4, f"{used:.1f}%")
+    tui.send(b"q")
+    check("quit from Lights", tui.finish() == 0)
+
+
+def fans(program, root):
+    """Fans turn on Power, cheaply, and nothing moves on Battery."""
+    tui = started(program, root)
     tui.send(b"4")
     tui.read(0.5)
     before = tui.cpu()
@@ -531,8 +538,16 @@ def fans(program, root):
     tui.send(b"5")
     tui.read(0.5)
     check("nothing moves on Battery", not tui.read(1.5))
+    tui.send(b"q")
+    check("quit from Battery", tui.finish() == 0)
+
+
+def still(program, root):
+    """Fans that stop turning stand still."""
+    tui = started(program, root)
     tui.send(b"4")
-    tui.read(0.3)
+    tui.read(0.5)
+    check("fans turn before they stop", tui.read(0.5))
     for fan in (1, 2):
         (root / f"sys/class/hwmon/hwmon0/fan{fan}_input").write_text("0\n")
     tui.read(2.5)
@@ -541,7 +556,7 @@ def fans(program, root):
     check("quit from Power", tui.finish() == 0)
 
 
-PARTS = {"fans": fans, "both": both, "switches": switches, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
+PARTS = {"effects": effects, "fans": fans, "still": still, "both": both, "switches": switches, "scenes": scenes, "password": password, "zones": zones, "stuck": stuck, "idle": idle, "drag": drag, "outside": outside, "ending": ending}
 
 
 def main():

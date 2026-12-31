@@ -121,12 +121,26 @@ pub fn mix(from: Rgb, to: Rgb, by: u32) -> Rgb {
 }
 
 /// `c`, lightened only as far as needed to read it on `bg`.
+/// Some terminals change the colour of a character that is closer to its
+/// background than 4.5. This leaves room for rounding.
+const FAR: f64 = 4.6
+
+/// Whether both colours can be used in one character.
+pub fn far_apart(a: Rgb, b: Rgb) -> bool {
+    // Pictures ask this for every cell, and nearly always about neighbours in
+    // a gradient. Even next to black, 100 steps are a contrast of 3.5.
+    if away(a.r, b.r) < 100 && away(a.g, b.g) < 100 && away(a.b, b.b) < 100 { return false }
+    contrast(a, b) >= FAR
+}
+
+priv fn away(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
+
 pub fn readable(c: Rgb, bg: Rgb) -> Rgb {
     let white = Rgb { r: 255, g: 255, b: 255 }
     let by: u32 = 0
     while by < 256 {
         let lighter = mix(c, white, by)
-        if contrast(lighter, bg) >= 4.5 { return lighter }
+        if far_apart(lighter, bg) { return lighter }
         by += 16
     }
     white

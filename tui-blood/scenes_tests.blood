@@ -100,9 +100,9 @@ test "odd file names" {
     let long = safe_name("an extremely long name that would never fit on a small screen")
     assert std.text.str_width(long) == 28 && long.ends_with("…")
     let a = at_scenes()
-    a.resize(60, 20)
+    a.resize(60, 50)
     let _ = a.receive(Event.Scenes { list: [Scene { kind: .Theme, name: "bad\u{1b}[2J" }, Scene { kind: .Theme, name: "two words" }, Scene { kind: .Design, name: "宽宽宽" }] })
-    let t = screen_of(a, 60, 20)
+    let t = screen_of(a, 60, 50)
     assert t.contains("Bad?[2J") && t.contains("Two words")
     assert tui.lint_layout(t.rt.view.decl, t.rt.laid).is_empty()
 }

@@ -44,7 +44,7 @@ test "the firmware's picture is read" {
         for down in [false, true] {
             for size in [(7u64, 4u64), (801, 450)] {
                 let .Some(p) = parse_bmp(bmp(size.0, size.1, bits, down)) else { fail std.NotFound {} }
-                assert p.w == size.0 && p.h == size.1 && p.cols <= 160 && p.dots.len() == p.cols * p.rows
+                assert p.w == size.0 && p.h == size.1 && p.cols <= LOGO_DOTS && p.dots.len() == p.cols * p.rows
                 assert p.dot(0, 0, 10, 10) == RED && p.dot(9, 9, 10, 10) == BLUE
             }
         }
@@ -142,6 +142,63 @@ test "a small dim logo is brought closer and brightened" {
     for i in 54..data.len() { data[i] = 0 }
     let .Some(empty) = parse_bmp(data) else { fail std.NotFound {} }
     assert empty.cols == 100 && empty.dot(5, 5, 10, 10) == BLACK
+}
+
+test "edges in a dim picture stay edges" {
+    let dim = Rgb { r: 0, g: 90, b: 100 }
+    let (shape, front, back) = quarters([dim, BLACK, dim, BLACK])
+    assert shape == "▌" && back == BLACK && far_apart(front, back) && front.r == 0 && front.b > front.g
+    // A gradient has no edges.
+    assert quarters([dim, Rgb { r: 0, g: 96, b: 106 }, dim, dim]).0 == " "
+}
+
+test "a real picture is sent whole and in parts" {
+    let .Some(p) = parse_bmp(bmp(300, 200, 24, false)) else { fail std.NotFound {} }
+    let text = send_picture(p, 30, 9)
+    assert text.starts_with("\u{1b}_Ga=t,f=24,t=d,q=2,i=$PICTURE_ID,s=${p.cols},v=${p.rows},m=1;")
+    assert text.ends_with("\u{1b}_Ga=p,U=1,q=2,i=$PICTURE_ID,p=1,c=30,r=9\u{1b}\\")
+    let data: u64 = 0
+    let last: u64 = 0
+    for part in std.text.split(text, "\u{1b}_G") {
+        if part.contains("m=0;") { last += 1 }
+        let fields = std.text.split(part, ";")
+        if fields.len() < 2 { continue }
+        // Without the two characters that end it.
+        let size = fields[1].len() - 2
+        assert size <= CHUNK && size % 4 == 0
+        data += size
+    }
+    assert last == 1 && data == (p.cols * p.rows * 3 + 2) / 3 * 4
+}
+
+test "the gap below keys is clear above and covered below" {
+    let text = send_gap(Rgb { r: 9, g: 8, b: 7 }, 2, 4)
+    let data = std.text.split(std.text.split(text, ";")[1], "\u{1b}")[0]
+    let raw: Vec<u8> = std.enc.base64_decode_vec_with(std.bytes.of_str(data), .Standard, .Strict)?
+    assert raw == [9, 8, 7, 0, 9, 8, 7, 0, 9, 8, 7, 0, 9, 8, 7, 0, 9, 8, 7, 255, 9, 8, 7, 255, 9, 8, 7, 255, 9, 8, 7, 255]
+    assert text.contains("f=32") && text.contains("s=2,v=4,") && text.contains("c=1,r=1")
+}
+
+test "marks count the rows and columns" {
+    for i in 0..MARKS.len() { for c in std.text.chars(MARKS[i]) { assert ui.tokens.kitty_diacritic_index(c) == .Some(i.to_u16()) } }
+    assert placeholder(64, 0) == " " && placeholder(0, 0) != placeholder(1, 0)
+}
+
+test "only terminals that can show pictures get one" {
+    assert shows_pictures("xterm-kitty", .None) && shows_pictures("xterm-ghostty", .None)
+    assert !shows_pictures("xterm-kitty", .Zellij) && !shows_pictures("xterm-256color", .None) && !shows_pictures("", .None)
+    let a = App.new(machine(), Prefs.defaults(), small_keymap())
+    a.resize(80, 40)
+    a.screen = .System
+    let _ = a.receive(.BootLogo { picture: parse_bmp(bmp(800, 450, 24, false)) })
+    assert !screen_of(a, 80, 40).text().contains("\u{10eeee}")
+    a.real_pictures = true
+    let t = screen_of(a, 80, 40)
+    let at = canvas_at(t, TAG_BOOT)
+    let size = picture_cells(at.h.to_u64(), a.aspect)
+    // The first and last part, and the screen's edge around them.
+    assert terminal.cell_text(t.rt.grid, at.x.to_u64() + 2, at.y.to_u64() + 1) == placeholder(0, 0)
+    assert size.0 == at.w - 4 && size.1 == at.h - 2
 }
 
 test "four dots share a cell" {

@@ -13,8 +13,8 @@ pub const PRESETS: [Rgb; 9] = [
     Rgb { r: 255, g: 255, b: 255 }
 ]
 
-/// A compact effect tile: two cells of preview, the name, and a gap.
-const SMALL_TILE: u16 = 14
+/// A tile has the effect's preview above its name.
+const TILE: u16 = 12
 const TILE_GAP: u16 = 2
 const COLUMN_GAP: u16 = 4
 
@@ -53,17 +53,13 @@ pub fn mode_label(mode: str) -> str { if mode == "perkey" { "painted" } else { m
 /// How the controls are laid out.
 @derive(Copy)
 pub struct Plan {
-    /// The effects are beside the colour, with large previews.
+    /// The effects are beside the colour instead of below it.
     pub wide: bool
     /// Rows of the laptop picture; 0 leaves it out.
     pub picture: u16
     pub field: u16
-    /// Empty rows to put between the groups.
-    pub gaps: u64
     /// Effects in one row.
     pub per: u64
-    /// Rows for the effects.
-    pub lines: u64
 }
 
 /// The most effects any target here has, so picking another target doesn't
@@ -105,45 +101,37 @@ priv fn more_rows(a: App, width: u16) -> u64 {
     (if a.has_speed() { 1 } else { 0 }) + chip_rows(direction_chips(a), width - LABEL_WIDTH).len()
 }
 
-/// Fits the controls into `room` rows. `front` is the Lights screen, which has
-/// the picture and one row to pick a target.
+/// Fits the controls into `room` rows if possible. What is left scrolls: the
+/// previews always have their full size. `front` is the Lights screen, which
+/// has the picture and one row to pick a target.
 pub fn plan_for(a: App, room: u64, front: bool) -> Plan {
     let width = content_width(a)
     let n = std.num.max(1, most_effects(a))
     let targets: u64 = if front { 1 } else { 0 }
+    let picture: u64 = 5
     if width >= 74 {
         let right = width - COLUMN_GAP - (width - COLUMN_GAP) / 2
-        let per = std.num.max(1, std.num.min(4, ((right + TILE_GAP) / 12).to_u64()))
-        let lines = lines_for(n, per)
-        let tall = std.num.max(9, lines * 3 - 1)
+        let per = std.num.max(1, std.num.min(4, ((right + TILE_GAP) / TILE).to_u64()))
+        let tall = std.num.max(9, lines_for(n, per) * 3 - 1)
         let used = targets * 2 + tall + 2
-        // Keep two rows free for speed and direction, if possible.
-        let picture: u64 = 0
-        if room >= used + 8 { picture = room - used - 3 } else if room >= used + 6 { picture = 5 }
-        if (front && picture >= 5) || (!front && room >= used) {
-            return Plan { wide: true, picture: if front && !a.mono { std.num.min(14, picture).to_u16() } else { 0 }, field: (tall - 4).to_u16(), gaps: 9, per, lines }
+        // Keep two rows free for speed and direction, if possible. In a low
+        // window the effects go last, so the rest is seen without scrolling.
+        if room >= used + (if front { 6 } else { 0 }) {
+            if room >= used + 8 { picture = std.num.min(14, room - used - 3) }
+            return Plan { wide: true, picture: if front && !a.mono { picture.to_u16() } else { 0 }, field: (tall - 4).to_u16(), per }
         }
     }
-    let per = std.num.max(1, ((width + 1) / SMALL_TILE).to_u64())
-    let lines = lines_for(n, per)
+    let per = std.num.max(1, ((width + TILE_GAP) / (TILE + TILE_GAP)).to_u64())
     // One row for the targets or the colours, three for the field, one for
-    // the brightness.
-    let used = lines + 5
-    let gaps: u64 = 4
-    let picture: u64 = 0
+    // the brightness, and the empty ones between them.
+    let used = lines_for(n, per) * 3 - 1 + 5 + (if front { 4 } else { 2 })
     if front {
-        while gaps > 1 && room < used + gaps + 5 { gaps -= 1 }
-        if room >= used + gaps + 5 { picture = std.num.min(11, room - used - gaps) }
-        // An empty row before the messages.
-        if picture > 5 && room == used + gaps + picture { picture -= 1 }
+        // Two rows for speed and direction, and one before the messages.
+        if room >= used + 8 { picture = std.num.min(11, room - used - 3) }
+        used += picture
     }
-    let left: u64 = if room > used + picture { room - used - picture } else { 0 }
-    let more = more_rows(a, width)
-    left = if left > more { left - more } else { 0 }
-    gaps = std.num.min(4, left)
-    let spare = left - gaps
-    let field = 3 + std.num.min(5, if spare > 0 { spare - 1 } else { 0 })
-    Plan { wide: false, picture: if a.mono { 0 } else { picture.to_u16() }, field: field.to_u16(), gaps, per, lines }
+    used += std.num.max(2, more_rows(a, width)) + 1
+    Plan { wide: false, picture: if front && !a.mono { picture.to_u16() } else { 0 }, field: (3 + std.num.min(5, if room > used { room - used } else { 0 })).to_u16(), per }
 }
 
 priv fn gap(mut v: tui.View<Action>) { v.spacer(.fixed(1), .fixed(1)) }
@@ -216,28 +204,15 @@ priv fn effect_name(mut v: tui.View<Action>, p: Palette, a: App, name: str) {
 priv fn tiles(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u16) {
     let list = a.effects()
     let per = plan.per
-    let gaps = TILE_GAP * (per.to_u16() - 1)
-    let each: u16 = if plan.wide { (width - gaps) / per.to_u16() } else { 2 }
+    let each: u16 = (width - TILE_GAP * (per.to_u16() - 1)) / per.to_u16()
     for line in 0..lines_for(list.len(), per) {
-        if plan.wide && line > 0 { gap(mut v) }
+        if line > 0 { gap(mut v) }
         let from = line * per
-        let to = std.num.min(list.len(), from + per)
-        if plan.wide {
-            v.row(width: .Fill, height: .fixed(2), gap: TILE_GAP.to_u8()) { mut v =>
-                for i in from..to {
-                    v.col(width: .fixed(each), height: .fixed(2)) { mut v =>
-                        v.canvas("tile-$i", tag: TAG_TILE + i.to_u32(), width: .Fill, height: .fixed(1), background: p.bg)
-                        v.row(width: .Fill, height: .fixed(1)) { mut v => effect_name(mut v, p, a, list[i]) }
-                    }
-                }
-            }
-        } else {
-            v.row(width: .Fill, height: .fixed(1)) { mut v =>
-                for i in from..to {
-                    v.row(width: .fixed(SMALL_TILE), height: .fixed(1)) { mut v =>
-                        v.canvas("tile-$i", tag: TAG_TILE + i.to_u32(), width: .fixed(2), height: .fixed(1), background: p.bg)
-                        effect_name(mut v, p, a, list[i])
-                    }
+        v.row(width: .Fill, height: .fixed(2), gap: TILE_GAP.to_u8()) { mut v =>
+            for i in from..std.num.min(list.len(), from + per) {
+                v.col(width: .fixed(each), height: .fixed(2)) { mut v =>
+                    v.canvas("tile-$i", tag: TAG_TILE + i.to_u32(), width: .Fill, height: .fixed(1), background: p.bg)
+                    v.row(width: .Fill, height: .fixed(1)) { mut v => effect_name(mut v, p, a, list[i]) }
                 }
             }
         }
@@ -247,7 +222,6 @@ priv fn tiles(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u1
 /// Colour, brightness and effect of the target. Lights has the colours in its
 /// row of targets when `plan` is small, the other screens have them here.
 pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: u16) {
-    let rest = plan.gaps
     if plan.wide {
         let left = (width - COLUMN_GAP) / 2
         let right = width - COLUMN_GAP - left
@@ -265,16 +239,13 @@ pub fn controls(a: App, mut v: tui.View<Action>, p: Palette, plan: Plan, width: 
             }
         }
         field(mut v, p, plan.field)
-        if rest > 0 {
-            gap(mut v)
-            rest -= 1
-        }
+        gap(mut v)
     }
     slider_row(mut v, p, a, "Brightness", .Brightness)
     if a.has_speed() { slider_row(mut v, p, a, "Speed", .Speed) }
     chip_group(mut v, p, "Direction", direction_chips(a), width)
     if !plan.wide {
-        if rest > 0 { gap(mut v) }
+        gap(mut v)
         tiles(a, mut v, p, plan, width)
     }
 }
@@ -311,7 +282,7 @@ pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
     // The light of the lightbar goes all the way to the window's edges.
     if plan.picture > 0 {
         v.canvas("picture", tag: TAG_PICTURE, width: .Fill, height: .fixed(plan.picture), background: p.bg)
-        if plan.gaps > 0 { gap(mut v) }
+        gap(mut v)
     }
     v.col(width: .Fill, height: .Hug, padding: side) { mut v =>
         let chips = target_chips(a)
@@ -331,16 +302,10 @@ pub fn lights(a: App, mut v: tui.View<Action>, p: Palette) {
                 }
             }
         }
-        if plan.wide || plan.gaps > 1 { gap(mut v) }
-        let inner = plan
-        if !plan.wide { inner.gaps = if plan.gaps > 2 { plan.gaps - 2 } else { 0 } }
-        controls(a, mut v, p, inner, width)
+        gap(mut v)
+        controls(a, mut v, p, plan, width)
     }
 }
-
-/// The keys may use the margins as well, so that they stay readable in a small
-/// window.
-fn keys_scale(a: App) -> u64 { key_scale(std.num.min(WIDEST, a.cols - 2)) }
 
 pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
     let side = margin(a)
@@ -350,10 +315,10 @@ pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
         return
     }
     let width = content_width(a)
-    let drawn: u64 = if a.keymap.cells.is_empty() { 1 } else { 1 + layout_rows(a.keymap) * key_height(a) }
+    let drawn: u64 = if a.keymap.cells.is_empty() { 1 } else { 1 + keys_tall(a) }
     let room = body_rows(a)
-    let plan = plan_for(a, if room > drawn + 2 { room - drawn - 2 } else { 0 }, false)
-    let roomy = a.rows >= 30
+    let gaps: u64 = if a.keymap.cells.is_empty() || key_pitch(a) == 1 { 2 } else { 1 }
+    let plan = plan_for(a, if room > drawn + gaps { room - drawn - gaps } else { 0 }, false)
     v.col(width: .Fill, height: .Hug, padding: inset) { mut v =>
         if a.keymap.cells.is_empty() {
             v.text("There is no key map, so keys can't be chosen. Make one with: venator map", foreground: p.muted, background: p.bg, width: .Fill)
@@ -368,21 +333,26 @@ pub fn keyboard(a: App, mut v: tui.View<Action>, p: Palette) {
                 }
                 chip(mut v, p, Chip { key: "to-keys", label: if some.is_empty() { "Key names…" } else { some.clone() }, on: !some.is_empty(), action: .StartKeys })
                 if a.kb_before.is_some() { chip(mut v, p, Chip { key: "undo", label: "Undo", on: false, action: .ResetKeys }) }
-                v.text(if none { " Click a key" } else { "" }, foreground: p.muted, background: p.bg)
+                if none { v.text(" Click a key", foreground: p.muted, background: p.bg) }
+                // Next to both choices.
+                let hint = "Click or drag to pick single keys"
+                if a.target is .Keyboard && a.kb_before.is_none() && width.to_u64() >= 34 + std.text.str_width(hint) {
+                    v.text(hint, foreground: p.muted, background: p.bg, width: .Fill, align: .End)
+                }
             }
-            if roomy { gap(mut v) }
+            gap(mut v)
         }
     }
     if !a.keymap.cells.is_empty() {
-        let wide = layout_width(keys_scale(a))
-        let left = if wide > width { (a.cols - wide) / 2 } else { side }
+        let fit = keys_fit(a)
         v.row(width: .Fill, height: .Hug) { mut v =>
-            v.spacer(.fixed(left), .fixed(1))
-            v.canvas("keys", tag: TAG_KEYS, width: .fixed(wide), height: .fixed((layout_rows(a.keymap) * key_height(a)).to_u16()), background: p.bg)
+            v.spacer(.fixed(fit.left), .fixed(1))
+            v.canvas("keys", tag: TAG_KEYS, width: .fixed(fit.wide), height: .fixed(keys_tall(a).to_u16()), background: p.bg)
         }
     }
     v.col(width: .Fill, height: .Hug, padding: inset) { mut v =>
-        if roomy { gap(mut v) }
+        // The last row of the keys ends in a gap already.
+        if gaps == 2 { gap(mut v) }
         controls(a, mut v, p, plan, width)
     }
 }

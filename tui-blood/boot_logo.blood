@@ -4,8 +4,8 @@
 namespace venator_tui
 
 const TAG_BOOT: u32 = 142
-/// More dots than any window shows.
-const LOGO_DOTS: u64 = 160
+/// Enough to be sharp at the size it is shown in.
+const LOGO_DOTS: u64 = 480
 const LOGO_LARGEST: u64 = 8_192
 /// Darker than this is taken for black.
 const LOGO_DARK: u64 = 24
@@ -154,6 +154,23 @@ pub fn screen_pixel(logo: Option<Picture>, ground: Rgb, aspect: f32, parts: u64,
     .Some(p.dot(part - left, y - above, wide, high))
 }
 
+/// Two colours this different are an edge in the picture, not a gradient.
+const EDGE: f64 = 1.6
+
+/// `c` with as much more light as it takes to stand out from `from`, in its
+/// own hue as long as possible.
+priv fn brighter(c: Rgb, from: Rgb) -> Rgb {
+    let most = std.num.max(c.r, std.num.max(c.g, c.b)).to_u32()
+    if most == 0 { return c }
+    let by = most
+    while by <= 255 {
+        let more = Rgb { r: (c.r.to_u32() * by / most).to_u8(), g: (c.g.to_u32() * by / most).to_u8(), b: (c.b.to_u32() * by / most).to_u8() }
+        if far_apart(more, from) || by == 255 { return readable(more, from) }
+        by = std.num.min(255, by + 8)
+    }
+    c
+}
+
 /// The character and its two colours that come closest to four dots: two
 /// above, two below.
 priv fn quarters(four: [Rgb]) -> (str, Rgb, Rgb) {
@@ -181,16 +198,39 @@ priv fn quarters(four: [Rgb]) -> (str, Rgb, Rgb) {
     let back = Rgb { r: (sums[4] / sums[7]).to_u8(), g: (sums[5] / sums[7]).to_u8(), b: (sums[6] / sums[7]).to_u8() }
     let front = if sums[3] == 0 { back } else { Rgb { r: (sums[0] / sums[3]).to_u8(), g: (sums[1] / sums[3]).to_u8(), b: (sums[2] / sums[3]).to_u8() } }
     let shapes: [str; 16] = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"]
+    // Too alike for some terminals to share a cell. An edge stays one, only
+    // with more contrast.
+    if !far_apart(front, back) {
+        if contrast(front, back) >= EDGE {
+            let clear = brighter(front, back)
+            if far_apart(clear, back) { return (shapes[shape].clone(), clear, back) }
+        }
+        let all = mix(back, front, sums[3] * 64)
+        return (" ", all, all)
+    }
     (shapes[shape].clone(), front, back)
 }
 
+/// The cells inside the screen's edges, for a real picture.
+pub fn picture_cells(rows: u64, aspect: f32) -> (u16, u16) { (screen_columns(rows, aspect) - 4, (rows - 2).to_u16()) }
+
 priv fn paint_boot_logo(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: terminal.Grid) {
     let w = area.w.to_u64()
+    let real = a.real_pictures && a.boot_picture.is_some()
+    let part = plain(ink(tone(PICTURE_ID)), ink(BLACK), 0)
     let ground = ground_rgb(a.prefs.theme)
     for row in 0..h {
         let y = top + row.to_i64()
         if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
         for x in 0..w {
+            if real && row >= 1 && row + 1 < h && x >= 2 && x + 2 < w {
+                terminal.put_grapheme(mut g, area.x.to_u64() + x, y.to_u64(), placeholder(x - 2, row - 1), part)
+                continue
+            }
+            if row == 0 && x >= 1 && x + 1 < w {
+                put_pair(mut g, area.x.to_u64() + x, y.to_u64(), .Some(mix(ground, WHITE, 44)), .Some(mix(ground, WHITE, 44)), ground_of(a.prefs.theme))
+                continue
+            }
             let four: Vec<Rgb> = []
             for i in 0u64..4 { if screen_pixel(a.boot_picture, ground, a.aspect, 2, w, h * 2, x * 2 + i % 2, row * 2 + i / 2) is .Some(c) { four.push(c) } }
             if four.len() == 4 {

@@ -237,7 +237,7 @@ test "what is being changed is written out and marked" {
             let _ = a.act(.PickTarget { target: picked.0.clone() }, 0)
             // On the picture, and filled among the choices.
             let t = screen_of(a, size.0, size.1)
-            assert t.contains(if picked.1 == "Lightbar" { "▸ Whole lightbar" } else { "▸ ${picked.1}" }) && !t.contains("Both")
+            assert t.contains("▸ ${picked.1}") && !t.contains("Both") && !t.contains("Whole")
             let words = mono_of(a, size.0, size.1)
             for name in ["Keyboard", "Lightbar", "Left", "Middle", "Right"] { assert words.contains("[$name]") == (name == picked.1) }
         }

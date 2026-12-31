@@ -73,14 +73,16 @@ priv fn paint_curve(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: termi
         let draining = t * 3.0 >= 1.0 && t * 3.0 < 2.0
         let colour = if draining { Rgb { r: 240, g: 180, b: 60 } } else { charge_colour(100) }
         // What is behind is bright, what is still to come isn't.
-        let light: u32 = if stage == .Idle { 165 } else if stage != .Either && x < marks[0] { 256 } else { 80 }
+        let light: u32 = if stage == .Idle { 205 } else if stage != .Either && x < marks[0] { 256 } else { 80 }
         let mark = marks.contains(x)
         for row in 0..h {
             let y = top + row.to_i64()
             if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
             let up = h - 1 - row
             let part = if high > up * 8 { std.num.min(8, high - up * 8) } else { 0 }
-            let shade = mix(ground, mix(colour, BLACK, (h - 1 - up).to_u32() * 90 / h.to_u32()), light)
+            let shade = mix(ground, mix(colour, BLACK, (h - 1 - up).to_u32() * 40 / h.to_u32()), light)
+            // Too close to the background for a part of a cell.
+            if part > 0 && part < 8 && !mark && !far_apart(shade, ground) { part = if part >= 4 { 8 } else { 0 } }
             let front = if !mark { ink(shade) } else if a.prefs.theme == .Terminal { terminal.Color.Default } else { ink(tones(a.prefs.theme).fg) }
             let _ = terminal.put_str(mut g, area.x.to_u64() + x, y.to_u64(), blocks[part], plain(front, around, 0))
         }

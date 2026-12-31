@@ -192,6 +192,10 @@ pub struct App {
     priv cal_drained: bool
     /// How much taller than wide a character cell is.
     pub aspect: f32
+    /// The terminal can show real pictures.
+    pub real_pictures: bool
+    /// A character's size in pixels, 0 if the terminal doesn't say.
+    pub cell_size: (u16, u16)
     /// How far each fan has turned, in turns.
     pub turns: Vec<f32>
     /// When the fans were last moved, and when to move them again.
@@ -228,7 +232,7 @@ pub fn App.new(state: State, prefs: Prefs, keymap: Keymap) -> App {
         ac_wanted: .None, battery_wanted: .None, advanced: !battery_safe(state.policy.battery)
         set_wanted: [], logo: .None, version: .None, version_asked: false, home: ""
         turns: [], turned_at: .None, turn_next: 0, clock: 0.0, touched: 0, mono: false, coarse: false
-        disks: .None, disks_missing: false, disks_asked: false, disks_next: .None, aspect: 2.0
+        disks: .None, disks_missing: false, disks_asked: false, disks_next: .None, aspect: 2.0, real_pictures: false, cell_size: (0, 0)
         boot_picture: .None, boot_asked: false, boot_next: .None, cal_started: false, cal_from: .None, cal_drained: false
     }
     a.fix_target()

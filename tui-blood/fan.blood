@@ -10,6 +10,12 @@ const FAN_ROWS_LARGE: u16 = 10
 const FAN_BLADES: u32 = 5
 const FULL_TURN: f32 = 6.2831855
 
+/// A character's size in pixels, 0 if the terminal doesn't say.
+pub fn cell_size(ws: terminal.Winsize) -> (u16, u16) {
+    if ws.ws_col == 0 || ws.ws_row == 0 { return (0, 0) }
+    (std.num.min(200, ws.ws_xpixel / ws.ws_col), std.num.min(200, ws.ws_ypixel / ws.ws_row))
+}
+
 /// How much taller than wide the terminal's cells are, from the size of the
 /// window in pixels. Many terminals don't tell; then it is the usual two.
 pub fn cell_aspect(ws: terminal.Winsize) -> f32 {

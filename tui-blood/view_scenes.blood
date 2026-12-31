@@ -64,13 +64,12 @@ priv fn scene_name(mut v: tui.View<Action>, p: Palette, s: Scene, on: bool, widt
 
 /// One kind of scene, each with its picture. A saved profile can also be
 /// deleted. `first` is the place of the first one in everything shown.
-priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list: Vec<Scene>, first: u64, width: u16, large: bool) {
+priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list: Vec<Scene>, first: u64, width: u16) {
     section(mut v, p, kind_heading(kind), explain(kind))
-    let mono = v.color_depth() == .Mono
-    let space: u16 = if large { 2 } else { 1 }
-    let per = std.num.max(1, ((width + space) / (if large { 17 } else { 18 })).to_u64())
+    let space: u16 = 2
+    let per = std.num.max(1, ((width + space) / 17).to_u64())
     for line in 0..lines_for(list.len(), per) {
-        if large { gap(mut v) }
+        gap(mut v)
         let from = line * per
         v.row(width: .Fill, height: .Hug, gap: space.to_u8()) { mut v =>
             for i in from..std.num.min(list.len(), from + per) {
@@ -78,26 +77,16 @@ priv fn group(a: App, mut v: tui.View<Action>, p: Palette, kind: SceneKind, list
                 let each = share(width + space, per, i - from) - space
                 let on = if a.scene is .Some(now) { now.same(s) } else { false }
                 let deletes = kind == .Profile && s.name != LOGIN_PROFILE
-                let picture: u16 = if mono { 0 } else if large { each } else { 3 }
-                let named = (if large { each } else { each - picture }) - (if deletes { 3 } else { 0 })
-                let tag = TAG_SCENE + (first + i).to_u32()
-                if large {
-                    v.col(width: .fixed(each), height: .Hug) { mut v =>
-                        if picture > 0 { v.canvas("look-${kind.word()}-$i", tag: tag, width: .Fill, height: .fixed(2), background: p.bg) }
-                        v.row(width: .Fill, height: .fixed(1)) { mut v => scene_name(mut v, p, s, on, named, deletes) }
-                    }
-                } else {
-                    v.row(width: .fixed(each), height: .fixed(1)) { mut v =>
-                        if picture > 0 { v.canvas("look-${kind.word()}-$i", tag: tag, width: .fixed(picture), height: .fixed(1), background: p.bg) }
-                        scene_name(mut v, p, s, on, named, deletes)
-                    }
+                v.col(width: .fixed(each), height: .Hug) { mut v =>
+                    if v.color_depth() != .Mono { v.canvas("look-${kind.word()}-$i", tag: TAG_SCENE + (first + i).to_u32(), width: .Fill, height: .fixed(2), background: p.bg) }
+                    v.row(width: .Fill, height: .fixed(1)) { mut v => scene_name(mut v, p, s, on, each - (if deletes { 3 } else { 0 }), deletes) }
                 }
             }
         }
     }
 }
 
-/// A scene's name below or beside its picture, filled when it is in use.
+/// A scene's name below its picture, filled when it is in use.
 priv fn wide_name(mut v: tui.View<Action>, p: Palette, c: Chip, width: u16) {
     let focused = v.is_focused(v.child_id(c.key))
     let text = if c.on && v.color_depth() == .Mono { "[${c.label}]" } else if c.width() <= width { " ${c.label} " } else { c.label.clone() }
@@ -125,7 +114,6 @@ priv fn bottom_row(a: App, mut v: tui.View<Action>, p: Palette) {
 pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
     let width = content_width(a)
     let room = body_rows(a)
-    let large = room >= 22 && width >= 74
     let finding = !a.filter.is_empty() || a.only.is_some()
     if a.typing is .Some(t) { if t.field == .Filter { finding = true } }
     v.col(width: .fixed(width), height: .Hug) { mut v =>
@@ -140,10 +128,10 @@ pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
         }
         if a.both() && !finding {
             section(mut v, p, "Both together", "one look for keyboard and lightbar")
-            if large { gap(mut v) }
-            controls(a, mut v, p, plan_for(a, if large { room } else { 0 }, false), width)
             gap(mut v)
-            if large { gap(mut v) }
+            controls(a, mut v, p, plan_for(a, room, false), width)
+            gap(mut v)
+            gap(mut v)
         }
         let shown = a.shown()
         if shown.is_empty() && a.listed {
@@ -156,9 +144,9 @@ pub fn scenes(a: App, mut v: tui.View<Action>, p: Palette) {
             if list.is_empty() { continue }
             let first: u64 = 0
             while first < shown.len() && shown[first].kind != kind { first += 1 }
-            group(a, mut v, p, kind, list, first, width, large)
+            group(a, mut v, p, kind, list, first, width)
             gap(mut v)
-            if large { gap(mut v) }
+            gap(mut v)
         }
         if !naming { bottom_row(a, mut v, p) }
     }

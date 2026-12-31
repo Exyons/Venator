@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Some terminals recolour characters that are too close to their background,
+// for example kitty with text_fg_override_threshold. Pictures made of half
+// blocks turn into stripes there, unless both colours are far apart.
+namespace venator_tui
+
+/// The colours of a character that is part of a picture.
+priv fn picture_cell(t: tui.TestApp<Action>, x: u64, y: u64) -> Option<(Rgb, Rgb)> {
+    let g = t.rt.grid
+    if x >= g.cols || y >= g.rows { return .None }
+    let text = terminal.cell_text(g, x, y)
+    let part = false
+    for s in ["▀", "▄", "▌", "▐", "▘", "▝", "▖", "▗", "▚", "▞", "▛", "▜", "▙", "▟", "▁", "▂", "▃", "▅", "▆", "▇"] { if text == s { part = true } }
+    if !part { return .None }
+    let c = terminal.cell(g, x, y)
+    let style = terminal.unpack_style(c.a, c.b)
+    match (style.fg, style.bg) {
+        (.Rgb { r, g, b }, .Rgb { r: r2, g: g2, b: b2 }) => .Some((Rgb { r, g, b }, Rgb { r: r2, g: g2, b: b2 })),
+        _ => .None,
+    }
+}
+
+priv fn back_at(t: tui.TestApp<Action>, x: u64, y: u64) -> Option<Rgb> {
+    let g = t.rt.grid
+    if x >= g.cols || y >= g.rows { return .None }
+    let c = terminal.cell(g, x, y)
+    match terminal.unpack_bg(c.b) {
+        .Rgb { r, g, b } => .Some(Rgb { r, g, b }),
+        _ => .None,
+    }
+}
+
+test "no character of a picture has two colours that are alike" {
+    let seen: u64 = 0
+    provide { std.sys.Host } {
+        for (screen, name) in SCREENS {
+            for (theme, _) in THEMES {
+                if theme == .Terminal { continue }
+                for size in [(110u16, 45u16), (80, 24)] {
+                    let a = at_screen(machine(), screen, size.0, size.1)
+                    a.prefs.theme = theme
+                    if screen == .Disk { let _ = a.receive(.Disks { list: .Some(two_disks()) }) }
+                    let t = screen_of(a, size.0, size.1)
+                    let g = t.rt.grid
+                    assert g.cols == size.0.to_u64() && g.rows == size.1.to_u64()
+                    for y in 0..size.1.to_u64() {
+                        for x in 0..size.0.to_u64() {
+                            let .Some((front, back)) = picture_cell(t, x, y) else { continue }
+                            // The gaps between keys: changing a key's colour
+                            // for them would be worse.
+                            if screen == .Keyboard && terminal.cell_text(g, x, y) == "▀" && back == ground_rgb(theme) { continue }
+                            if contrast(front, back) < 4.5 { std.sys.Stdio.eprintln("$name in ${theme.name()}, $x/$y: ${front.hex()} on ${back.hex()}") }
+                            assert contrast(front, back) >= 4.5
+                            seen += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The logo alone has more of them.
+    assert seen > 1000
+}
+
+test "the logo can be read in every theme, with one colour in a character" {
+    for (theme, _) in THEMES {
+        let a = ready()
+        a.prefs.theme = theme
+        let t = screen_of(a, 80, 40)
+        let at = canvas_at(t, TAG_LOGO)
+        let ground = ground_of(theme)
+        let shades: Vec<terminal.Color> = []
+        for y in at.y.to_u64()..(at.y + at.h).to_u64() {
+            for x in at.x.to_u64()..(at.x + at.w).to_u64() {
+                if terminal.cell_text(t.rt.grid, x, y).trim().is_empty() { continue }
+                let c = terminal.cell(t.rt.grid, x, y)
+                let style = terminal.unpack_style(c.a, c.b)
+                assert style.bg == ground
+                if style.fg is .Rgb { r: red, g: green, b: blue } { assert contrast(Rgb { r: red, g: green, b: blue }, ground_rgb(theme)) >= 4.5 }
+                if shades.is_empty() || shades[shades.len() - 1] != style.fg { shades.push(style.fg) }
+            }
+        }
+        // One for each row; the terminal's own theme has one for all.
+        assert shades.len() == (if theme == .Terminal { 1 } else { 3 })
+    }
+}
+
+test "the calibration's curve has no colours of its own at the top" {
+    let a = at_screen(machine(), .Battery, 110, 45)
+    let t = screen_of(a, 110, 45)
+    let at = canvas_at(t, TAG_CURVE)
+    let tips: u64 = 0
+    for y in at.y.to_u64()..(at.y + at.h).to_u64() {
+        for x in at.x.to_u64()..(at.x + at.w).to_u64() {
+            let .Some((front, _)) = picture_cell(t, x, y) else { continue }
+            tips += 1
+            // Green or amber, but never close to grey.
+            assert std.num.max(front.r, front.g) > front.b + 60
+        }
+    }
+    assert tips > 10
+}
+
+test "the keys are in the middle and in line with what is below" {
+    for size in [(60u16, 20u16), (80, 24), (93, 45), (110, 45), (120, 40), (190, 47)] {
+        let a = at_keyboard(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        let at = canvas_at(t, TAG_KEYS)
+        // Its last column is always empty.
+        let (from, to) = (at.x, at.x + at.w - 1)
+        assert from == size.0 - to && from == (if size.0 < 80 { 1 } else { margin(a) })
+    }
+}
+
+test "no key is left without a name" {
+    for cols in 60u16..130 {
+        let a = at_keyboard(cols, 24)
+        let t = screen_of(a, cols, 24)
+        let at = canvas_at(t, TAG_KEYS)
+        for s in key_spots(a.keymap, keys_fit(a)) {
+            if s.label.trim().is_empty() { continue }
+            let y = at.y.to_u64() + s.row
+            let named = false
+            for x in 0..s.w { if !terminal.cell_text(t.rt.grid, at.x.to_u64() + s.x + x, y).trim().is_empty() { named = true } }
+            assert named
+        }
+    }
+}
+
+test "every key has its name on it" {
+    for size in [(60u16, 20u16), (80, 24), (110, 45)] {
+        let t = screen_of(at_keyboard(size.0, size.1), size.0, size.1)
+        let top = canvas_at(t, TAG_KEYS).y.to_u64()
+        let names = t.row(top)
+        for n in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"] { assert names.contains(n) }
+    }
+}
+
+test "the quick answer for alike colours is right" {
+    for a in 0u64..256 {
+        for b in a..256 {
+            let (x, y) = (tone((a * 65793).to_u32()), tone((b * 65793).to_u32()))
+            assert far_apart(x, y) == (contrast(x, y) >= FAR) && far_apart(x, y) == far_apart(y, x)
+        }
+    }
+}
+
+test "picked keys all look alike" {
+    let a = at_keyboard(110, 45)
+    for name in ["2", "4", "Q", "F2"] { let _ = a.act(.ToggleKey { cell: cell_of(a.keymap, name) }, 0) }
+    assert !screen_of(a, 110, 45).contains("●")
+    // Without colours the dot is all there is.
+    a.mono = true
+    assert mono_of(a, 110, 45).contains("●Q")
+    // At every width, also where a name leaves no room for it.
+    for cols in [60u16, 80, 110] {
+        let b = at_keyboard(cols, 40)
+        b.mono = true
+        for name in ["Esc", "F5", "F10", "LShift"] {
+            let _ = b.act(.PickTarget { target: .Keyboard }, 0)
+            let _ = b.act(.ToggleKey { cell: cell_of(b.keymap, name) }, 0)
+            assert mono_of(b, cols, 40).contains("●")
+        }
+    }
+}
+
+test "keys use the width, and none is too small" {
+    for cols in 60u16..200 {
+        let a = at_keyboard(cols, 40)
+        let fit = keys_fit(a)
+        let end: u64 = 0
+        for s in key_spots(a.keymap, fit) {
+            assert s.w >= (if cols < 77 { 1 } else { 2 })
+            end = std.num.max(end, s.x + s.w)
+        }
+        assert end == fit.wide.to_u64() - 1 && fit.gap <= 4
+    }
+}
+
+test "a key has one colour, the same in every row, with half a row between rows" {
+    for size in [(61u16, 47u16), (80, 24), (110, 45), (190, 47)] {
+        let a = at_keyboard(size.0, size.1)
+        let t = screen_of(a, size.0, size.1)
+        let at = canvas_at(t, TAG_KEYS)
+        let pitch = key_pitch(a)
+        assert pitch == (if size.1 == 24 { 1 } else { 2 }) && at.h.to_u64() == keys_tall(a)
+        let first = back_at(t, at.x.to_u64(), at.y.to_u64())
+        for s in key_spots(a.keymap, keys_fit(a)) {
+            if s.cell.is_none() { continue }
+            for x in 0..s.w { assert back_at(t, at.x.to_u64() + s.x + x, at.y.to_u64() + s.row * pitch) == first }
+        }
+        if pitch == 1 { continue }
+        assert picture_cell(t, at.x.to_u64(), at.y.to_u64() + 1) == .Some((first ?? BLACK, ground_rgb(a.prefs.theme)))
+        // The same with a picture, which needs no second colour.
+        a.real_pictures = true
+        a.cell_size = (13, 31)
+        let u = screen_of(a, size.0, size.1)
+        assert terminal.cell_text(u.rt.grid, at.x.to_u64(), at.y.to_u64() + 1) == placeholder(0, 0)
+        assert back_at(u, at.x.to_u64(), at.y.to_u64() + 1) == first
+        // Without colours there are only names.
+        a.mono = true
+        assert !mono_of(a, size.0, size.1).contains("▀▀▀ ▀▀▀")
+    }
+}
+
+test "the arrows are side by side" {
+    for cols in 60u16..200 {
+        let a = at_keyboard(cols, 40)
+        let ends: Vec<u64> = []
+        for s in key_spots(a.keymap, keys_fit(a)) {
+            if s.label == "↓" { ends.push(s.x + s.w) }
+            if s.label == "→" { ends.push(s.x) }
+            if s.label == "→" { ends.push(s.x + s.w) }
+            if s.label == "0" && s.row == 5 { ends.push(s.x) }
+        }
+        // One empty column after the down arrow, more before the zero.
+        assert ends.len() == 4 && ends[1] == ends[0] + 1 && ends[3] > ends[2] + 1
+    }
+}
+
+test "Keyboard needs no scrolling in a normal window, whatever the effect" {
+    provide { std.sys.Host } {
+        for size in [(61u16, 47u16), (80, 40), (93, 45), (110, 45), (120, 40), (190, 47)] {
+            for mode in ["static", "rainbow", "snake", "breathing"] {
+                let a = at_keyboard(size.0, size.1)
+                if a.kb is .Some(kb) {
+                    let other = kb.clone()
+                    other.mode = mode.clone()
+                    a.kb = .Some(other)
+                }
+                let t = screen_of(a, size.0, size.1)
+                // Here two rows are left over with a speed and a direction.
+                if size == (80, 40) && mode != "static" {
+                    let .Some(body) = body_of(t.rt) else { fail std.NotFound {} }
+                    assert body.1 <= body.0.h.to_u64() + 2
+                    continue
+                }
+                if t.contains("↓ more") { std.sys.Stdio.eprintln("$mode at ${size.0}x${size.1}:\n${t.text()}") }
+                assert !t.contains("↓ more")
+            }
+        }
+    }
+}
+
+test "Keyboard says how to colour single keys" {
+    let a = at_keyboard(110, 45)
+    assert screen_of(a, 110, 45).contains("Click or drag to pick single keys")
+    let _ = a.act(.ToggleKey { cell: cell_of(a.keymap, "Q") }, 0)
+    assert !screen_of(a, 110, 45).contains("Click or drag")
+}

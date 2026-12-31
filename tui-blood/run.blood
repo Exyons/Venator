@@ -226,8 +226,11 @@ priv fn interface(
     if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
     app.resize(rt.cols, rt.rows)
     app.aspect = cell_aspect(ws)
+    app.cell_size = cell_size(ws)
     app.mono = terminal.caps_from_env().color == .Mono
     app.coarse = terminal.caps_from_env().color != .Truecolor
+    app.real_pictures = !app.mono && !app.coarse && shows_pictures(std.sys.Env.var("TERM") ?? "", terminal.caps_from_env().mux)
+    let sent = Sent.nothing()
     app.touch(h.now())
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
@@ -249,6 +252,18 @@ priv fn interface(
             dress(app, mut rt)
             let _ = rt.render_with_canvas(now, { mut v => draw(app, mut v) }, { d, l, mut g => paint(app, d, l, mut g) })
             settle_focus(app, mut rt, mut seen)
+            let size = picture_size(app, rt)
+            if size.0 > 0 && size != sent.logo {
+                if app.boot_picture is .Some(p) { let _ = h.write(std.bytes.of_str(send_picture(p, size.0, size.1))) }
+                sent.logo = size
+            }
+            if app.screen == .Keyboard && gap_pictures(app) {
+                let gap = (app.cell_size.0, app.cell_size.1, ground_rgb(app.prefs.theme))
+                if sent.gap != .Some(gap) {
+                    let _ = h.write(std.bytes.of_str(send_gap(gap.2, gap.0, gap.1)))
+                    sent.gap = .Some(gap)
+                }
+            }
             if !rt.flush(mut h) {
                 status = 1
                 break
@@ -265,6 +280,7 @@ priv fn interface(
         if app.cols != rt.cols || app.rows != rt.rows {
             app.resize(rt.cols, rt.rows)
             app.aspect = cell_aspect(h.size())
+            app.cell_size = cell_size(h.size())
             rt.mark_dirty()
         }
 
@@ -329,6 +345,7 @@ priv fn interface(
                     let ws = h.size()
                     if ws.ws_col > 0 && ws.ws_row > 0 { rt.resize(ws.ws_col, ws.ws_row) }
                     seen = Seen.nothing()
+                    sent = Sent.nothing()
                     next_frame = 0
                 },
                 .Quit => quit = true,
@@ -337,8 +354,16 @@ priv fn interface(
         if app.quitting && give_up == 0 { give_up = at + QUIT_LIMIT_NS }
         if give_up != 0 && at >= give_up { quit = true }
     }
+    if sent != Sent.nothing() { let _ = h.write(std.bytes.of_str(forget_pictures())) }
     let _ = terminal.Host.close(move h)
     status
+}
+
+/// The cells of the boot logo's picture on the screen, or none.
+priv fn picture_size(app: App, rt: tui.Runtime<Action>) -> (u16, u16) {
+    if !app.real_pictures || app.boot_picture.is_none() { return (0, 0) }
+    for slot in rt.view.decl.canvases { if bare(slot.tag) == TAG_BOOT { return picture_cells(rt.laid.rect[slot.node.to_u64()].h.to_u64(), app.aspect) } }
+    (0, 0)
 }
 
 /// Pasted text, as if it was typed.

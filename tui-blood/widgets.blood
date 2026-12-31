@@ -253,46 +253,60 @@ pub fn cell_colour(kb: Keyboard, cell: u64) -> Rgb {
     dimmed(c, kb.brightness)
 }
 
-/// Rows for each key: two when the window is tall enough.
-pub fn key_height(a: App) -> u64 { if a.rows >= 36 { 2 } else { 1 } }
+/// Rows from one row of keys to the next. A key covers one and a half of two;
+/// in a low window they touch.
+pub fn key_pitch(a: App) -> u64 { if body_rows(a) >= 24 { 2 } else { 1 } }
 
-/// The scale a drawing of this width was made with.
-pub fn scale_of(width: u16) -> u64 { if width == 0 { 0 } else { (width.to_u64() - 1) / 19 } }
+/// Rows for all of the keys.
+pub fn keys_tall(a: App) -> u64 { layout_rows(a.keymap) * key_pitch(a) }
+
+/// Whether the gaps between keys can be a picture, see `send_gap`.
+pub fn gap_pictures(a: App) -> bool { a.real_pictures && a.cell_size.0 > 0 && a.cell_size.1 > 1 && a.prefs.theme != .Terminal }
 
 priv fn paint_keys(a: App, area: ui.tokens.Area, top: i64, mut g: terminal.Grid) {
     let .Some(kb) = a.kb else { return }
-    let scale = scale_of(area.w)
-    if scale < 3 { return }
-    let height = key_height(a)
+    let fit = keys_fit(a)
+    if area.w < fit.wide { return }
+    let pitch = key_pitch(a)
     let white = Rgb { r: 255, g: 255, b: 255 }
-    let empty = ground_of(a.prefs.theme)
-    for s in key_spots(a.keymap, scale) {
+    for s in key_spots(a.keymap, fit) {
         // A key the keymap doesn't have is only an outline of itself.
         let c = Rgb { r: 28, g: 30, b: 33 }
         let picked = false
         if s.cell is .Some(cell) {
             c = cell_colour(kb, cell)
-            // Rows that touch are told apart by their shade.
-            if height == 1 && s.row % 2 == 1 { c = mix(c, BLACK, 40) }
             picked = a.key_selected(cell)
         }
         let face = c
         if picked { face = if contrast(c, white) > 1.6 { white } else { BLACK } }
         let text = if contrast(face, BLACK) > 6.0 { BLACK } else { white }
         if s.cell.is_none() { text = Rgb { r: 90, g: 92, b: 97 } }
-        let wide = s.w >= 5
-        let label = if picked && wide && !s.label.is_empty() { "●${s.label}" } else if picked && s.label.is_empty() { "●" } else { s.label.clone() }
-        if std.text.char_count(label) > s.w { label = if std.text.char_count(s.label) <= s.w { s.label.clone() } else { s.short.clone() } }
+        // Without colours, a dot shows what is picked.
+        let dot = if a.mono && picked { "●" } else { "" }
+        let label = "$dot${s.label}"
+        if std.text.char_count(label) > s.w { label = "$dot${s.short}" }
+        if std.text.char_count(label) > s.w {
+            label = dot.clone()
+            if dot.is_empty() { for c in std.text.chars(s.short) { if std.text.char_count(label) < s.w { std.text.push_char(mut label, c) } } }
+        }
         let left = (s.w - std.num.min(s.w, std.text.char_count(label))) / 2
-        let lines = s.rows * height
+        let lines = s.rows * pitch
+        let style = plain(ink(text), ink(face), if picked { ui.tokens.ATTR_BOLD } else { 0 })
         for n in 0..lines {
-            let y = top + (s.row * height + n).to_i64()
+            let y = top + (s.row * pitch + n).to_i64()
             if y < area.y.to_i64() || y >= area.y.to_i64() + area.h.to_i64() { continue }
-            // Half a row of space below each key, if it is two rows high.
-            let half = height == 2 && n + 1 == lines
-            let style = if half { plain(ink(if picked { face } else { c }), empty, 0) } else { plain(ink(text), ink(face), if picked { ui.tokens.ATTR_BOLD } else { 0 }) }
-            for i in 0..s.w { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + i, y.to_u64(), if half { "▀" } else { " " }, style) }
-            if n == 0 { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + left, y.to_u64(), label, style) }
+            let last = pitch > 1 && n + 1 == lines
+            for i in 0..s.w {
+                let x = area.x.to_u64() + s.x + i
+                if !last {
+                    let _ = terminal.put_str(mut g, x, y.to_u64(), " ", style)
+                } else if gap_pictures(a) {
+                    terminal.put_grapheme(mut g, x, y.to_u64(), placeholder(0, 0), plain(ink(tone(GAP_ID)), ink(face), 0))
+                } else if !a.mono {
+                    let _ = terminal.put_str(mut g, x, y.to_u64(), "▀", plain(ink(face), ground_of(a.prefs.theme), 0))
+                }
+            }
+            if n == (lines - 1) / 2 { let _ = terminal.put_str(mut g, area.x.to_u64() + s.x + left, y.to_u64(), label, style) }
         }
     }
 }
@@ -310,7 +324,7 @@ pub fn paint(a: App, d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Gri
         if tag == TAG_KEYS {
             paint_keys(a, area, top, mut g)
         } else if tag == TAG_LOGO {
-            paint_logo(accent_of(a.prefs.theme, a.kb), ground_of(a.prefs.theme), area, mut g)
+            paint_logo(accent_of(a.prefs.theme, a.kb), a.prefs.theme, area, mut g)
         } else if tag == TAG_PICTURE {
             paint_picture(a, area, top, whole, mut g)
         } else if tag == TAG_HUE {

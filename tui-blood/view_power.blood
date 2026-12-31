@@ -205,12 +205,14 @@ priv fn temp_bar(mut v: tui.View<Action>, p: Palette, name: str, t: i32, width: 
     let filled = std.num.max(0, std.num.min(100, t)).to_u64() * track / 100
     let on = ""
     let off = ""
-    for i in 0..track { if i < filled { on.push("█") } else { off.push("█") } }
+    // Painted backgrounds, which no terminal recolours.
+    let mono = v.color_depth() == .Mono
+    for i in 0..track { if i < filled { on.push(if mono { "█" } else { " " }) } else { off.push(if mono { "░" } else { " " }) } }
     v.row(width: .Fill, height: .fixed(1)) { mut v =>
         v.text(name, foreground: p.muted, background: p.bg, width: .fixed(LABEL_WIDTH))
         v.rich { mut v =>
-            v.span(on, foreground: bar_heat(t, p), background: p.bg)
-            v.span(off, foreground: p.line, background: p.bg)
+            v.span(on, foreground: bar_heat(t, p), background: if mono { p.bg } else { bar_heat(t, p) })
+            v.span(off, foreground: p.line, background: if mono { p.bg } else { p.line })
         }
         v.text("$t°", foreground: heat(t, p), background: p.bg, width: .Fill, align: .End)
     }

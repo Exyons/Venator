@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Real pictures, for terminals that can show them (kitty's graphics protocol
+// with placeholder characters: kitty and Ghostty). The picture is sent once and
+// characters that stand for its parts are drawn like any others, so it scrolls
+// and disappears with them. All other terminals get blocks of colour.
+namespace venator_tui
+
+/// Any number that fits in a colour, which is how a character names a picture.
+const PICTURE_ID: u32 = 0x56454e
+const GAP_ID: u32 = 0x56454f
+const CHUNK: u64 = 4096
+
+/// The marks that number the rows and columns, from kitty's documentation.
+const MARKS: [str; 64] = [
+    "\u{305}", "\u{30D}", "\u{30E}", "\u{310}", "\u{312}", "\u{33D}", "\u{33E}", "\u{33F}"
+    "\u{346}", "\u{34A}", "\u{34B}", "\u{34C}", "\u{350}", "\u{351}", "\u{352}", "\u{357}"
+    "\u{35B}", "\u{363}", "\u{364}", "\u{365}", "\u{366}", "\u{367}", "\u{368}", "\u{369}"
+    "\u{36A}", "\u{36B}", "\u{36C}", "\u{36D}", "\u{36E}", "\u{36F}", "\u{483}", "\u{484}"
+    "\u{485}", "\u{486}", "\u{487}", "\u{592}", "\u{593}", "\u{594}", "\u{595}", "\u{597}"
+    "\u{598}", "\u{599}", "\u{59C}", "\u{59D}", "\u{59E}", "\u{59F}", "\u{5A0}", "\u{5A1}"
+    "\u{5A8}", "\u{5A9}", "\u{5AB}", "\u{5AC}", "\u{5AF}", "\u{5C4}", "\u{610}", "\u{611}"
+    "\u{612}", "\u{613}", "\u{614}", "\u{615}", "\u{616}", "\u{617}", "\u{657}", "\u{658}"
+]
+
+/// Whether the terminal draws pictures at placeholder characters. Inside a
+/// multiplexer they would not arrive.
+pub fn shows_pictures(term: str, mux: terminal.Mux) -> bool { mux == .None && (term == "xterm-kitty" || term == "xterm-ghostty") }
+
+/// The character for one part of the picture, or a space beyond the marks.
+pub fn placeholder(col: u64, row: u64) -> str {
+    if col >= MARKS.len() || row >= MARKS.len() { return " " }
+    "\u{10eeee}${MARKS[row]}${MARKS[col]}"
+}
+
+/// Sends pixels in pieces and says how many cells they fill. `kind` is 24 or
+/// 32, for pixels with a fourth byte that says how solid they are.
+priv fn send(id: u32, raw: Vec<u8>, kind: u32, w: u64, h: u64, cols: u16, rows: u16) -> str {
+    let data = std.enc.base64_str(raw, .Standard)
+    let out = ""
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(data.len(), at + CHUNK)
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        if at == 0 {
+            out.push("\u{1b}_Ga=t,f=$kind,t=d,q=2,i=$id,s=$w,v=$h,m=$more;")
+        } else {
+            out.push("\u{1b}_Gq=2,m=$more;")
+        }
+        out.push(data[at..end])
+        out.push("\u{1b}\\")
+        at = end
+    }
+    out.push("\u{1b}_Ga=p,U=1,q=2,i=$id,p=1,c=$cols,r=$rows\u{1b}\\")
+    out
+}
+
+/// What sends a picture to the terminal, to be drawn `cols` by `rows` cells
+/// large. It keeps its shape.
+pub fn send_picture(p: Picture, cols: u16, rows: u16) -> str {
+    let raw: Vec<u8> = Vec.with_capacity(p.dots.len() * 3)
+    for c in p.dots {
+        raw.push(c.r)
+        raw.push(c.g)
+        raw.push(c.b)
+    }
+    send(PICTURE_ID, raw, 24, p.cols, p.rows, cols, rows)
+}
+
+/// The gap below a key: one cell of `w` by `h` pixels, clear in its upper half
+/// and covered with the colour of the ground below. The cell's background
+/// shows through, so the key keeps its exact colour. A half block would do the
+/// same, but some terminals recolour characters that are close to their
+/// background.
+pub fn send_gap(ground: Rgb, w: u16, h: u16) -> str {
+    let raw: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for _ in 0..w {
+            raw.push(ground.r)
+            raw.push(ground.g)
+            raw.push(ground.b)
+            raw.push(if y < h / 2 { 0 } else { 255 })
+        }
+    }
+    send(GAP_ID, raw, 32, w.to_u64(), h.to_u64(), 1, 1)
+}
+
+pub fn forget_pictures() -> str { "\u{1b}_Ga=d,d=I,q=2,i=$PICTURE_ID\u{1b}\\\u{1b}_Ga=d,d=I,q=2,i=$GAP_ID\u{1b}\\" }
+
+/// What the terminal has now: the size of the boot logo in cells, and the
+/// size and colour of the gap below keys.
+@derive(Copy, Eq)
+pub struct Sent {
+    pub logo: (u16, u16)
+    pub gap: Option<(u16, u16, Rgb)>
+}
+
+pub fn Sent.nothing() -> Sent { Sent { logo: (0, 0), gap: .None } }

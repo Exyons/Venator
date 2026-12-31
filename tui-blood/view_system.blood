@@ -28,7 +28,7 @@ priv fn paint_theme(a: App, i: u64, area: ui.tokens.Area, top: i64, h: u64, mut 
     let t = tones(kind)
     let ground = if own { terminal.Color.Default } else { ink(mix(t.bg, t.raised, 160)) }
     let bright = if own { terminal.Color.Default } else { ink(t.fg) }
-    let quiet = if own { terminal.Color.Ansi { idx: 8 } } else { ink(t.dim) }
+    let quiet = if own { terminal.Color.Ansi { idx: 8 } } else { ink(readable(t.dim, mix(t.bg, t.raised, 160))) }
     let accent = if own { terminal.Color.Ansi { idx: 9 } } else { ink(t.accent) }
     let w = area.w.to_u64()
     for row in 0..h {

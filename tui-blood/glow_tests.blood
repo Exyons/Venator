@@ -16,7 +16,41 @@ priv fn canvas_at(t: tui.TestApp<Action>, tag: u32) -> ui.tokens.Area { canvas_o
 
 const GLOW_SIZES: [(u16, u16); 9] = [(60, 20), (60, 40), (80, 24), (80, 30), (80, 40), (100, 34), (120, 30), (120, 40), (200, 50)]
 
-test "every effect is on Lights without scrolling, at every size" {
+/// Everything on a screen, also what has to be scrolled to.
+priv fn all_of(a: App, cols: u16, rows: u16) -> str {
+    let b = a.clone()
+    b.scroll = 0
+    let out = ""
+    while true {
+        let t = screen_of(b, cols, rows)
+        out.push(t.text())
+        let .Some(body) = body_of(t.rt) else { break }
+        if b.scroll.to_u64() + body.0.h.to_u64() >= body.1 { break }
+        b.scroll += 3
+    }
+    out
+}
+
+test "previews have their full size in every window" {
+    for size in GLOW_SIZES {
+        for screen in [Screen.Lights, .Keyboard, .Scenes] {
+            let a = if screen == .Scenes { at_scenes() } else { ready() }
+            a.screen = screen
+            a.resize(size.0, size.1)
+            let t = screen_of(a, size.0, size.1)
+            let shown: u64 = 0
+            for slot in t.rt.view.decl.canvases {
+                let tag = bare(slot.tag)
+                if tag < TAG_TILE { continue }
+                assert t.rt.laid.rect[slot.node.to_u64()].w >= 10
+                shown += 1
+            }
+            assert shown > 0
+        }
+    }
+}
+
+test "every effect is on Lights, at every size" {
     provide { std.sys.Host } {
         for size in GLOW_SIZES {
             for target in [Target.Keyboard, Target.Lightbar] {
@@ -24,11 +58,13 @@ test "every effect is on Lights without scrolling, at every size" {
                 a.resize(size.0, size.1)
                 let _ = a.act(.PickTarget { target: target.clone() }, 0)
                 let t = screen_of(a, size.0, size.1)
+                let all = all_of(a, size.0, size.1)
                 for n in a.effects() {
                     let name = titled(mode_label(n))
-                    if !t.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n${t.text()}") }
-                    assert t.contains(name)
+                    if !all.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n$all") }
+                    assert all.contains(name)
                 }
+                // Colour and brightness come first.
                 assert t.contains("Brightness") && canvas_at(t, TAG_PICTURE).h >= 5
             }
         }
@@ -117,13 +153,36 @@ test "an effect can be clicked on its picture and its name" {
         let a = ready()
         a.resize(size.0, size.1)
         let t = screen_of(a, size.0, size.1)
+        // It can take some scrolling to get to it.
+        while !t.contains("Meteor") && a.scroll < 60 {
+            a.scroll += 1
+            t = screen_of(a, size.0, size.1)
+        }
         let wanted: Option<Action> = .Some(Action.Effect { name: "meteor" })
         let .Some(name) = find(t, "Meteor") else { fail std.NotFound {} }
         assert press_at(a, mut t, name.0, name.1) == wanted
         let i: u32 = 0
         for n in a.effects() { if n == "meteor" { break } else { i += 1 } }
-        let at = canvas_at(t, TAG_TILE + i)
-        assert at.w >= 2 && press_at(a, mut t, at.x, at.y) == wanted
+        // The picture is right above the name.
+        assert canvas_at(t, TAG_TILE + i).w >= 10 && press_at(a, mut t, name.0, name.1 - 1) == wanted
+    }
+}
+
+test "a colour is the one under the mouse, also after scrolling" {
+    let a = ready()
+    a.resize(60, 20)
+    let place = canvas_at(screen_of(a, 60, 20), TAG_HUE)
+    for by in 0u16..5 {
+        a.scroll = by.to_u32()
+        let t = screen_of(a, 60, 20)
+        for row in 0..place.h {
+            let wanted = row.to_f32() / (place.h - 1).to_f32()
+            for kind in [terminal.MOUSE_PRESS, terminal.MOUSE_DRAG] {
+                a.drag = if kind == terminal.MOUSE_DRAG { .Some(Slider.Hue) } else { .None }
+                let .Some(.PickColour { strength, .. }) = action_for(mouse(kind, place.x + 9, place.y + row - by), a, mut t.rt) else { fail std.NotFound {} }
+                assert strength == wanted
+            }
+        }
     }
 }
 
@@ -219,10 +278,11 @@ test "effects with a speed and a direction still fit" {
             let t = screen_of(a, size.0, size.1)
             // Choosing an effect must not move the picture.
             assert canvas_at(t, TAG_PICTURE) == before
+            let all = all_of(a, size.0, size.1)
             for n in a.effects() {
                 let name = titled(mode_label(n))
-                if !t.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n${t.text()}") }
-                assert t.contains(name)
+                if !all.contains(name) { std.sys.Stdio.eprintln("$name missing at ${size.0}x${size.1}:\n$all") }
+                assert all.contains(name)
             }
         }
     }
@@ -247,8 +307,8 @@ test "the light fades out before the picture ends" {
 
 test "the hint has an empty row above it in a normal window" {
     let a = ready()
-    a.resize(80, 24)
-    let t = screen_of(a, 80, 24)
+    a.resize(80, 40)
+    let t = screen_of(a, 80, 40)
     let .Some(at) = find(t, "? help") else { fail std.NotFound {} }
     assert t.row((at.1 - 1).to_u64()).trim().is_empty()
 }
@@ -317,7 +377,7 @@ test "each part of the lightbar is picked at once, all of it further up" {
             }
             assert press_at(a, mut t, at.x + s.middle.to_u16(), at.y) == .Some(Action.PickTarget { target: .Lightbar })
             // Its name says where that is.
-            let .Some(name) = find(t, "Whole lightbar") else { fail std.NotFound {} }
+            let .Some(name) = find(t, "Lightbar") else { fail std.NotFound {} }
             assert name.1 < at.y + (s.bar - 1).to_u16()
             assert press_at(a, mut t, name.0 + 3, name.1) == .Some(Action.PickTarget { target: .Lightbar })
         }

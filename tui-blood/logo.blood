@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The Venator logo: two fangs and the name, two pixels to a character.
+// The Venator logo: two fangs and the name, two pixels to a character. Those
+// two always have the same colour: some terminals recolour characters that are
+// close to their background, which would turn the logo into stripes.
 namespace venator_tui
 
 const LOGO_WIDTH: u16 = 59
@@ -15,25 +17,24 @@ const LOGO: [str; 6] = [
 ]
 
 /// Light at the top, the accent at the bottom, like a lit edge.
-priv fn logo_colour(accent: Rgb, y: u64) -> Rgb { mix(Rgb { r: 255, g: 255, b: 255 }, accent, 96 + y.to_u32() * 32) }
+priv fn logo_colour(accent: Rgb, ground: Rgb, row: u64) -> Rgb { readable(mix(WHITE, accent, 112 + row.to_u32() * 64), ground) }
 
 priv fn lit(x: u64, y: u64) -> bool {
     let line = LOGO[y]
     line[x..x + 1] == "#"
 }
 
-pub fn paint_logo(accent: Option<Rgb>, bg: terminal.Color, area: ui.tokens.Area, mut g: terminal.Grid) {
+/// Without an accent it has the terminal's own colour.
+pub fn paint_logo(accent: Option<Rgb>, theme: ThemeKind, area: ui.tokens.Area, mut g: terminal.Grid) {
+    let bg = ground_of(theme)
     for row in 0..std.num.min(area.h, LOGO_HEIGHT).to_u64() {
+        let c = terminal.Color.Ansi { idx: 9 }
+        if accent is .Some(a) { c = ink(logo_colour(a, ground_rgb(theme), row)) }
         for x in 0..std.num.min(area.w, LOGO_WIDTH).to_u64() {
             let (up, down) = (lit(x, row * 2), lit(x, row * 2 + 1))
             if !up && !down { continue }
-            let (top, bottom) = (terminal.Color.Ansi { idx: 9 }, terminal.Color.Ansi { idx: 9 })
-            if accent is .Some(c) {
-                top = ink(logo_colour(c, row * 2))
-                bottom = ink(logo_colour(c, row * 2 + 1))
-            }
-            let style = if up && down { plain(top, bottom, 0) } else if up { plain(top, bg, 0) } else { plain(bottom, bg, 0) }
-            let _ = terminal.put_str(mut g, area.x.to_u64() + x, area.y.to_u64() + row, if up { "▀" } else { "▄" }, style)
+            let text = if !up { "▄" } else if !down { "▀" } else { "█" }
+            let _ = terminal.put_str(mut g, area.x.to_u64() + x, area.y.to_u64() + row, text, plain(c, bg, 0))
         }
     }
 }

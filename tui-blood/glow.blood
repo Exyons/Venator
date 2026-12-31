@@ -161,11 +161,25 @@ priv fn laptop_pixel(a: App, s: Shape, x: u64, y: u64) -> Option<Rgb> {
 
 priv fn ground_of(theme: ThemeKind) -> terminal.Color { if theme == .Terminal { terminal.Color.Default } else { ink(ground_rgb(theme)) } }
 
-/// Two pixels in one cell.
+/// Two pixels in one cell. Where they are too alike for some terminals, the
+/// cell has the colour between them instead, which looks nearly the same.
 priv fn put_pair(mut g: terminal.Grid, x: u64, y: u64, up: Option<Rgb>, down: Option<Rgb>, ground: terminal.Color) {
+    let behind: Option<Rgb> = match ground {
+        .Rgb { r: red, g: green, b: blue } => .Some(Rgb { r: red, g: green, b: blue }),
+        _ => .None,
+    }
+    let one: Option<Rgb> = if up.is_some() { up } else { behind }
+    let two: Option<Rgb> = if down.is_some() { down } else { behind }
+    if one is .Some(c) && two is .Some(d) && (up.is_some() || down.is_some()) {
+        if c == d || !far_apart(c, d) {
+            let between = mix(c, d, 128)
+            let _ = terminal.put_str(mut g, x, y, " ", plain(ink(between), ink(between), 0))
+            return
+        }
+    }
     if up is .Some(c) {
         if down is .Some(d) {
-            let _ = terminal.put_str(mut g, x, y, if c == d { " " } else { "▀" }, plain(ink(c), ink(d), 0))
+            let _ = terminal.put_str(mut g, x, y, "▀", plain(ink(c), ink(d), 0))
         } else {
             let _ = terminal.put_str(mut g, x, y, "▀", plain(ink(c), ground, 0))
         }
@@ -214,10 +228,9 @@ priv fn paint_picture(a: App, area: ui.tokens.Area, top: i64, h: u64, mut g: ter
         for x in 0..w { put_pair(mut g, area.x.to_u64() + x, at.to_u64(), laptop_pixel(a, s, x, y * 2), laptop_pixel(a, s, x, y * 2 + 1), ground) }
         if y == row && !name.is_empty() && from + wide <= w { put_label(mut g, area.x.to_u64() + from, at.to_u64(), name, behind(a, s, from + wide / 2, y * 2 + 1)) }
         // The place that picks all of the lightbar has its name on it.
-        if a.bar is .Some(bar) && y + bar_reach(s) + 1 == s.bar {
+        if a.bar.is_some() && y + bar_reach(s) + 1 == s.bar {
             let on = a.target is .Lightbar
-            let all = if bar.zones.is_empty() { "Lightbar" } else { "Whole lightbar" }
-            let text = if on { "▸ $all " } else { all.clone() }
+            let text = if on { "▸ Lightbar " } else { "Lightbar" }
             let room = std.text.str_width(text)
             let left = (w - std.num.min(w, room)) / 2
             if on { put_label(mut g, area.x.to_u64() + left, at.to_u64(), text, behind(a, s, left + room / 2, y * 2)) } else {
