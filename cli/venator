@@ -3262,7 +3262,7 @@ def cmd_lightbar_modes(_: argparse.Namespace) -> None:
 def _lb_animation_dirs() -> list[Path]:
     """Search order:
        1. ~/.config/venator/animations/lightbar/   (user overrides)
-       2. Source-checkout sibling (cli/ and tui/ next to each other)
+       2. Next to this file, in a source checkout
        3. /usr/local/share/venator/animations/lightbar/
        4. /usr/share/venator/animations/lightbar/
 
@@ -3395,45 +3395,41 @@ def cmd_lightbar_anim(args: argparse.Namespace) -> None:
     print("animation stopped, lightbar off")
 
 
-def cmd_tui(args: argparse.Namespace) -> None:
-    """Start the terminal UI. `--old` starts the previous Python one, which
-    is also used when the new one isn't installed or can't run here.
-    """
+def _tui_programs() -> list[Path]:
+    """Where the terminal interface can be, the installed one first."""
     here = Path(__file__).resolve().parent
-    if not args.old:
-        for program in (Path("/usr/local/lib/venator/venator-tui"),
-                        Path("/usr/lib/venator/venator-tui"),
-                        here.parent / "tui-blood" / "build" / "venator-tui"):
-            if not program.is_file():
-                continue
-            env = dict(os.environ)
-            env.setdefault("VENATOR_CLI", str(Path(__file__).resolve()))
-            if (here / "keymaps").is_dir():     # source checkout
-                env.setdefault("VENATOR_SHARE", str(here))
-            try:
-                # --version fails if the system lacks something it needs.
-                subprocess.run([str(program), "--version"], check=True,
-                               capture_output=True, timeout=5)
-                os.execve(program, [str(program)], env)
-            except (OSError, subprocess.SubprocessError) as e:
-                print(f"venator: {program} doesn't run here ({e})", file=sys.stderr)
-        print("venator: starting the old Python interface", file=sys.stderr)
-    candidates = [
-        Path("/usr/local/share/venator/tui/tui.py"),
-        Path("/usr/share/venator/tui/tui.py"),
-        # Source checkout: alongside cli/venator
-        here.parent / "tui" / "tui.py",
-        # Or under /usr/local/bin's sibling /usr/local/share
-        Path(sys.argv[0]).resolve().parent.parent / "share" / "venator" / "tui" / "tui.py",
-    ]
-    tui_path = next((p for p in candidates if p.is_file()), None)
-    if tui_path is None:
-        die("can't find tui.py — install via `sudo make install` "
-            "or run from a source checkout (cli/ + tui/ as siblings)")
-    try:
-        os.execvp(sys.executable, [sys.executable, str(tui_path), *args.tui_args])
-    except OSError as e:
-        die(f"failed to exec TUI: {e}")
+    return [Path("/usr/local/lib/venator/venator-tui"),
+            Path("/usr/lib/venator/venator-tui"),
+            here.parent / "tui" / "build" / "venator-tui"]   # source checkout
+
+
+def cmd_tui(args: argparse.Namespace) -> None:
+    """Start the terminal interface."""
+    here = Path(__file__).resolve().parent
+    problem = ""
+    for program in _tui_programs():
+        if not program.is_file():
+            continue
+        env = dict(os.environ)
+        env.setdefault("VENATOR_CLI", str(Path(__file__).resolve()))
+        if (here / "keymaps").is_dir():     # source checkout
+            env.setdefault("VENATOR_SHARE", str(here))
+        try:
+            # --version fails if the system lacks something it needs.
+            subprocess.run([str(program), "--version"], check=True, text=True,
+                           capture_output=True, timeout=5)
+            os.execve(program, [str(program)], env)
+            return
+        except subprocess.CalledProcessError as e:
+            problem = f"{program} doesn't run here: {e.stderr.strip() or e}"
+        except (OSError, subprocess.SubprocessError) as e:
+            problem = f"{program} doesn't run here: {e}"
+        print(f"venator: {problem}", file=sys.stderr)
+    if problem:
+        die("the interface needs a 64-bit Intel or AMD processor and glibc 2.34 "
+            "or newer.\nEverything also works as a command: venator --help")
+    die("the interface isn't installed. Run `sudo ./install.sh` again with an "
+        "internet connection.\nEverything also works as a command: venator --help")
 
 
 def cmd_battery_behaviour(args: argparse.Namespace) -> None:
@@ -4154,12 +4150,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- TUI launcher --------------------------------------------------
     tp = sub.add_parser(
         "tui",
-        help="open the terminal interface (lights, power modes); "
-             "--old opens the previous one")
-    tp.add_argument("--old", action="store_true",
-                    help="open the previous Python interface")
-    tp.add_argument("tui_args", nargs=argparse.REMAINDER,
-                    help=argparse.SUPPRESS)
+        help="open the terminal interface (lights, power modes, battery)")
     tp.set_defaults(func=cmd_tui)
 
     sub.add_parser(

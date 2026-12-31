@@ -26,7 +26,7 @@ compiler() { # HOME VERSION COMMANDS: a stand-in for Blood
 }
 # install HOME RELEASE ROOT [COMMAND...]; the source is a copy, so a build
 # made here before isn't replaced.
-mkdir -p "$work/src/tui-blood"; cp -r Makefile cli packaging systemd tui udev modules-load.d "$work/src/"
+mkdir -p "$work/src/tui"; cp -r Makefile cli packaging systemd udev modules-load.d "$work/src/"
 run() {
     local home=$1 from=$2 root=$3; shift 3
     env -u SUDO_USER HOME="$work/$home" PATH="${STUBS:-}/usr/bin:/bin" DESTDIR="$work/$root" PREFIX=/usr/local \
@@ -55,7 +55,7 @@ run none good c; ok "without a checksum nothing is installed" "$(left c)" 0
 expect good
 
 run none missing d; ok "no Blood and no download: status" $? 0
-ok "it says that the old interface stays" "$(grep -c 'previous Python interface' "$work/out")" 1
+ok "it says that the interface is missing" "$(grep -c 'has no interface' "$work/out")" 1
 ok "nothing is left behind" "$(left d)" 0
 
 run none missing a; ok "a failed update keeps what was there" "$(is a)" "# downloaded"
@@ -70,7 +70,7 @@ compiler has 0.0.28 "cp '$work/built' \"\$2\"; id -un >'$work/builder'"
 run has good f; ok "with Blood it is built" "$(is f)" "# built"
 compiler older 0.0.27 "cp '$work/built' \"\$2\""
 run older good g; ok "another version of Blood is not used" "$(is g)" "# downloaded"
-rm -rf "$work/src/tui-blood/build"
+rm -rf "$work/src/tui/build"
 compiler fails 0.0.28 "exit 1"
 run fails good h; ok "after a failed build it is downloaded" "$(is h)" "# downloaded"
 
@@ -93,9 +93,11 @@ else
 fi
 
 # The Makefile, into a folder.
+mkdir -p "$work/m/usr/local/share/venator/tui"; touch "$work/m/usr/local/share/venator/tui/tui.py"   # from v1.0
 make -s -C "$work/src" install DESTDIR="$work/m" HOME="$work/none" VENATOR_TUI_URL="file://$work/good" >"$work/out" 2>&1
 ok "make install: status" $? 0
 ok "make install has the interface" "$(is m)" "# downloaded"
+ok "the old Python interface is gone" "$(ls "$work/m/usr/local/share/venator/tui" 2>/dev/null)" ""
 ok "and the command" "$([ -x "$work/m/usr/local/bin/venator" ] && echo yes)" yes
 mkdir -p "$work/spy"
 for c in rmmod lsmod systemctl udevadm rpm dnf sudo; do printf '#!/bin/sh\necho "%s $*" >>"%s/touched"\necho "venator 1 0"\n' "$c" "$work" >"$work/spy/$c"; chmod +x "$work/spy/$c"; done

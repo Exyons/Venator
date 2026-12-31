@@ -21,8 +21,9 @@ first (2.0).
   it if you have Blood 0.0.28.
 
 ### Changed
-- `venator tui --old` starts the previous Python interface. It is also used
-  where the new one can't run, and will be removed in a later release.
+- The new interface replaces the Python one, so `python3-textual` is no longer
+  needed. Where it can't run (glibc older than 2.34, or no 64-bit Intel or AMD
+  processor), every setting still works as a command.
 - Calibration only starts with the charger connected.
 
 ### Fixed

@@ -22,7 +22,7 @@ case "$("$blood" --version </dev/null)" in
 esac
 
 rm -rf dist; mkdir -p dist
-(cd tui-blood && BLOOD_CPU=generic "$blood" build venator_tui.main --release -o "$out" </dev/null)
+(cd tui && BLOOD_CPU=generic "$blood" build venator_tui.main --release -o "$out" </dev/null)
 
 [ "$("$out" --version)" = "venator-tui $version" ] ||
     fail "The interface says $("$out" --version), the command is $version."

@@ -91,6 +91,44 @@ class Calibrate(unittest.TestCase):
         self.assertIn("still", said)
 
 
+class Interface(unittest.TestCase):
+    """`venator tui`"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.program = pathlib.Path(tmp.name) / "venator-tui"
+        self.exec = mock.Mock()
+        for target, name, value in ((venator, "_tui_programs", lambda: [self.program]),
+                                    (venator.os, "execve", self.exec)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def put(self, text):
+        self.program.write_text(text)
+        self.program.chmod(0o755)
+
+    def test_starts(self):
+        self.put("#!/bin/sh\n")
+        run("tui")
+        self.assertEqual(self.exec.call_args.args[:2], (self.program, [str(self.program)]))
+        self.assertEqual(self.exec.call_args.args[2]["VENATOR_CLI"], str(CLI))
+
+    def test_not_installed(self):
+        code, said = run("tui")
+        self.assertEqual((code, self.exec.called), (1, False))
+        self.assertIn("isn't installed", said)
+        self.assertIn("install.sh", said)
+
+    def test_cannot_run_here(self):
+        self.put("#!/bin/sh\necho needs GLIBC_2.34 >&2\nexit 1\n")
+        code, said = run("tui")
+        self.assertEqual((code, self.exec.called), (1, False))
+        self.assertIn("GLIBC_2.34", said)
+        self.assertIn("doesn't run here", said)
+
+
 class Finished(Exception):
     pass
 

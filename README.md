@@ -106,6 +106,7 @@ same keyboard MCU and WMI GUIDs are likely to work — reports and PRs to
 | PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1, [`0e0ef9e`](https://github.com/Exyons/Venator/commit/0e0ef9e) |
 
 Each row covers Venator as it was at that commit. Features added later weren't
 part of that test. The pre‑release rows were tested just before the first public
@@ -143,8 +144,6 @@ Kernel headers for your **running** kernel plus a C toolchain:
 - The terminal UI (`venator tui`) needs no packages, but a 64‑bit Intel or AMD
   processor and glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35 or
   later). `curl` or `wget` downloads it during installation.
-- Optional `python3-textual` — only for the previous terminal UI, which starts
-  with `venator tui --old` or where the new one can't run.
 - Optional `python3-pillow` — image painting (`venator rgb image`).
 
 ### Secure Boot (only with `--secureboot`)
@@ -176,7 +175,7 @@ The terminal UI is downloaded ready‑made from this version's
 [release](https://github.com/Exyons/Venator/releases) and installed only if its
 checksum matches the one in this repository. If you have [Blood](https://github.com/anomalyco/blood)
 0.0.28, it is built from source instead. If neither works, the rest still
-installs, and `venator tui` starts the previous Python version.
+installs and every setting works as a command, only `venator tui` is missing.
 
 **The module is built unsigned by default** (non-Secure Boot). If you run Secure
 Boot, add `--secureboot` — see [With Secure Boot](#with-secure-boot) below.
@@ -317,9 +316,6 @@ Use the mouse or the keyboard. Colours change on the laptop while you drag.
 `t` changes the theme, `?` lists all keys and `q` quits. It works from 60×20
 characters up, also in terminals with 256 colours or none. In kitty and Ghostty
 the boot logo is shown as a real picture.
-
-`venator tui --old` starts the previous Python version. It will be removed in a
-later release.
 
 ### Keyboard RGB
 
@@ -560,8 +556,7 @@ sysfs ABI is documented in [`docs/sysfs.md`](docs/sysfs.md).
 install.sh       OS-aware kernel-module installer (build/sign/install/uninstall)
 kernel/          out-of-tree module (HID + WMBH/WMBE) + DKMS config
 cli/             venator — the CLI (stdlib Python); designs/, animations/, keymaps/
-tui-blood/       terminal UI, written in Blood
-tui/             previous terminal UI (Python, Textual)
+tui/             terminal UI, written in Blood
 systemd/         restore-at-login, powerwatch, and perms units
 udev/            group-based sysfs permissions
 modules-load.d/  auto-load the module at boot
@@ -604,9 +599,8 @@ Also on the list: broader **model coverage**.
 - **Kernel headers missing:** `install.sh` aborts with a per-distro install
   hint. Install the headers for your *running* kernel (see
   [Dependencies](#dependencies)) and re-run.
-
-- **`venator tui` starts the old Python interface:** the new one couldn't be
-  downloaded or can't run here; the message before it starts says why. With an
+- **`venator tui` says that the interface isn't installed:** it couldn't be
+  downloaded or can't run on this system; the installer says which. With an
   internet connection, run `sudo ./install.sh` again.
 
 ## Versions
@@ -617,8 +611,8 @@ If they differ, reload the module or reboot. Changes are listed in
 
 For a release:
 
-1. Update `VERSION` in `cli/venator` and `tui-blood/settings.blood`, `version`
-   in `tui-blood/package.blood`, `MODULE_VERSION` in `kernel/venator-main.c`,
+1. Update `VERSION` in `cli/venator` and `tui/settings.blood`, `version`
+   in `tui/package.blood`, `MODULE_VERSION` in `kernel/venator-main.c`,
    `PACKAGE_VERSION` in `kernel/dkms.conf` and the changelog.
 2. Run `./packaging/build-release.sh`. It needs Blood 0.0.28, builds the
    terminal UI in `dist/` and writes its checksum to
@@ -639,7 +633,7 @@ Checks that need no hardware and change nothing on your system:
 
 ```bash
 ./packaging/test-install-tui.sh            # installing the terminal UI
-cd tui-blood                               # the rest needs Blood 0.0.28
+cd tui                                     # the rest needs Blood 0.0.28
 blood test && blood lint
 blood build venator_tui.main --release -o build/venator-tui
 python3 tests/cli.py && python3 tests/terminal.py

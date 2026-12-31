@@ -39,9 +39,7 @@ SYSTEMD_PERMS_UNIT := systemd/venator-perms.service
 MODULES_LOAD_CONF := modules-load.d/venator.conf
 
 # The interface starts with `venator tui`. The program itself comes from
-# packaging/install-tui.sh. TUI_DIR is the previous Python interface, started
-# with `venator tui --old` or when the new one isn't installed.
-TUI_DIR          := tui
+# packaging/install-tui.sh.
 
 # ANSI colour escapes for printf'd help / status output. Single-quoted
 # in recipes so $(VAR) expands at make-time and printf interprets the
@@ -121,14 +119,9 @@ install:
 	@printf '$(G)==>$(N) Installing modules-load.d entry to $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))\n'
 	@install -Dm644 $(MODULES_LOAD_CONF) $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))
 	@DESTDIR='$(DESTDIR)' PREFIX='$(PREFIX)' ./packaging/install-tui.sh
-	@if [ -d $(TUI_DIR) ]; then \
-	    printf '$(G)==>$(N) Installing the previous Python interface to %s/tui/\n' "$(DESTDIR)$(SHAREDIR)"; \
-	    mkdir -p $(DESTDIR)$(SHAREDIR)/tui; \
-	    find $(TUI_DIR) -maxdepth 1 -type f \( -name '*.py' -o -name '*.md' -o -name '*.tcss' \) \
-	        -exec install -m644 -t $(DESTDIR)$(SHAREDIR)/tui {} + ; \
-	fi
-	@# Clean up any old standalone launcher from previous installs.
+	@# Clean up what older versions installed: a launcher and the Python interface.
 	@rm -f $(DESTDIR)$(BINDIR)/venator-tui
+	@rm -rf $(DESTDIR)$(SHAREDIR)/tui
 	@# Seed the per-user keymap so per-key painting works out of the box.
 	@# Non-destructive (skip if one already exists) and only on a real,
 	@# non-staged install. Resolves the invoking user even under sudo.

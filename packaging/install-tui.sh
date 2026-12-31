@@ -4,7 +4,7 @@
 # Installs the terminal interface as $PREFIX/lib/venator/venator-tui.
 # Called by `make install`.
 #
-#   1. Builds it from tui-blood/ if the user has Blood 0.0.28, as that user,
+#   1. Builds it from tui/ if the user has Blood 0.0.28, as that user,
 #      never as root.
 #   2. Otherwise downloads the ready-made program of this version from GitHub
 #      and installs it only if its SHA-256 checksum is the one in
@@ -60,9 +60,9 @@ build() {
         *) return 1 ;;
     esac
     step "Building the interface with Blood $BLOOD_VERSION as $user (this can take a minute)"
-    out=$root/tui-blood/build/venator-tui
+    out=$root/tui/build/venator-tui
     if as "$user" env HOME="$home" sh -c 'cd "$1" && mkdir -p build && exec "$2" build venator_tui.main --release -o "$3"' \
-            sh "$root/tui-blood" "$blood" "$out" </dev/null >"$tmp/build.log" 2>&1 &&
+            sh "$root/tui" "$blood" "$out" </dev/null >"$tmp/build.log" 2>&1 &&
             runs_here "$user" "$out" && put_in_place "$out"; then
         return 0
     fi
@@ -121,7 +121,7 @@ if build || download; then
 elif [ -e "$target" ]; then
     warn "The interface that was already installed stays. Run this again to update it."
 else
-    warn "\`venator tui\` will start the previous Python interface instead."
-    warn "Everything else is installed as usual."
+    warn "This install has no interface, so \`venator tui\` won't work."
+    warn "Everything else is installed, and every setting works as a command."
 fi
 exit 0
