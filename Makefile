@@ -24,6 +24,7 @@ PREFIX           ?= /usr/local
 DESTDIR          ?=
 BINDIR           := $(PREFIX)/bin
 SHAREDIR         := $(PREFIX)/share/venator
+LIBDIR           := $(PREFIX)/lib/venator
 UDEVDIR          ?= /etc/udev/rules.d
 SYSTEMD_USER_DIR   ?= /etc/systemd/user
 SYSTEMD_SYSTEM_DIR ?= /etc/systemd/system
@@ -37,9 +38,9 @@ SYSTEMD_WATCH_UNIT := systemd/venator-powerwatch.service
 SYSTEMD_PERMS_UNIT := systemd/venator-perms.service
 MODULES_LOAD_CONF := modules-load.d/venator.conf
 
-# TUI bits. The TUI is now invoked via the `venator tui`
-# subcommand of the main CLI; the standalone `venator-tui`
-# launcher was retired in favour of that single entry point.
+# The interface starts with `venator tui`. The program itself comes from
+# packaging/install-tui.sh. TUI_DIR is the previous Python interface, started
+# with `venator tui --old` or when the new one isn't installed.
 TUI_DIR          := tui
 
 # ANSI colour escapes for printf'd help / status output. Single-quoted
@@ -84,6 +85,7 @@ help:
 	@printf '  DESTDIR           = $(DESTDIR)\n'
 	@printf '  BINDIR            = $(DESTDIR)$(BINDIR)\n'
 	@printf '  SHAREDIR          = $(DESTDIR)$(SHAREDIR)\n'
+	@printf '  LIBDIR            = $(DESTDIR)$(LIBDIR)\n'
 	@printf '  UDEVDIR           = $(DESTDIR)$(UDEVDIR)\n'
 	@printf '  SYSTEMD_USER_DIR  = $(DESTDIR)$(SYSTEMD_USER_DIR)\n'
 	@printf '  MODULES_LOAD_DIR  = $(DESTDIR)$(MODULES_LOAD_DIR)\n'
@@ -118,10 +120,9 @@ install:
 	fi
 	@printf '$(G)==>$(N) Installing modules-load.d entry to $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))\n'
 	@install -Dm644 $(MODULES_LOAD_CONF) $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))
-	@# TUI: client library + TUI .py modules to $(SHAREDIR)/tui/.
-	@# The TUI is invoked via `venator tui` (no separate binary).
+	@DESTDIR='$(DESTDIR)' PREFIX='$(PREFIX)' ./packaging/install-tui.sh
 	@if [ -d $(TUI_DIR) ]; then \
-	    printf '$(G)==>$(N) Installing TUI to %s/tui/\n' "$(DESTDIR)$(SHAREDIR)"; \
+	    printf '$(G)==>$(N) Installing the previous Python interface to %s/tui/\n' "$(DESTDIR)$(SHAREDIR)"; \
 	    mkdir -p $(DESTDIR)$(SHAREDIR)/tui; \
 	    find $(TUI_DIR) -maxdepth 1 -type f \( -name '*.py' -o -name '*.md' -o -name '*.tcss' \) \
 	        -exec install -m644 -t $(DESTDIR)$(SHAREDIR)/tui {} + ; \
@@ -159,6 +160,8 @@ install:
 	fi
 
 uninstall:
+# With DESTDIR only the files in that folder go; the running system stays as it is.
+ifeq ($(DESTDIR),)
 	@# Stop and disable the systemd user unit for the invoking user.
 	@if [ -n "$$SUDO_USER" ]; then \
 	    UID_=$$(id -u "$$SUDO_USER" 2>/dev/null); \
@@ -206,6 +209,7 @@ uninstall:
 	@# Drop kernel-install-installed .ko under /lib/modules/*/extra/venator.
 	@find /lib/modules -maxdepth 3 -type d -name venator -path '*/extra/venator' \
 	    -exec rm -rf {} + 2>/dev/null || true
+endif
 	@# Remove userspace files.
 	@printf '$(G)==>$(N) Removing $(DESTDIR)$(BINDIR)/venator\n'
 	@rm -f  $(DESTDIR)$(BINDIR)/venator
@@ -224,10 +228,10 @@ uninstall:
 	@rm -f  $(DESTDIR)$(SYSTEMD_SYSTEM_DIR)/$(notdir $(SYSTEMD_PERMS_UNIT))
 	@printf '$(G)==>$(N) Removing $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))\n'
 	@rm -f  $(DESTDIR)$(MODULES_LOAD_DIR)/$(notdir $(MODULES_LOAD_CONF))
-	@printf '$(G)==>$(N) Removing TUI launcher + files\n'
+	@printf '$(G)==>$(N) Removing $(DESTDIR)$(LIBDIR)\n'
+	@rm -rf $(DESTDIR)$(LIBDIR)
 	@rm -f  $(DESTDIR)$(BINDIR)/venator-tui
-	@rm -rf $(DESTDIR)$(SHAREDIR)/tui
-	@udevadm control --reload 2>/dev/null || true
+	@if [ -z "$(DESTDIR)" ]; then udevadm control --reload 2>/dev/null || true; fi
 	@printf '\n$(B)Uninstalled.$(N)\n'
 	@printf '  $(D)Per-user data left alone: ~/.config/venator/ (profiles,$(N)\n'
 	@printf '  $(D)keymap, custom designs/animations) and ~/.cache/venator/.$(N)\n'

@@ -76,7 +76,7 @@ SCRIPT_PATH = str(Path(__file__).resolve())
 
 # Keep in step with MODULE_VERSION in kernel/venator-main.c and
 # PACKAGE_VERSION in kernel/dkms.conf.
-VERSION = "1.0"
+VERSION = "1.1"
 
 # --timeout default. 0 = no auto-limit (the natural behaviour for both
 # static and animation modes). Capped at 60 per the user-facing contract.

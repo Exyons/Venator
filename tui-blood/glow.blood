@@ -12,7 +12,9 @@ const PAINTED: [Rgb; 4] = [Rgb { r: 200, g: 0, b: 255 }, Rgb { r: 255, g: 42, b:
 
 priv fn part(x: f32) -> u32 { (clamp01(x) * 256.0).to_u32() }
 
-priv fn turn(x: f32) -> f32 { std.f32.rem_euclid(x, 1.0) }
+/// How far `x` is into its current turn, 0 to 1. `std.f32.rem_euclid` would
+/// need glibc 2.38; releases have to run with 2.34.
+pub fn turn(x: f32) -> f32 { x - std.f32.floor(x) }
 
 /// The colour an effect has at `x`, 0 to 1 from left to right, after `t`
 /// seconds. It gives an idea of the effect, not the firmware's exact timing.

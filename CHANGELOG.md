@@ -4,6 +4,38 @@ New features raise the second number (1.1). Fix-only releases add a third
 (1.0.1). Changes that break existing commands or saved profiles raise the
 first (2.0).
 
+## v1.1 (not released yet)
+
+### Added
+- **A new terminal interface** for `venator tui`, written in Blood. Colours
+  change on the laptop while you drag, and it works with mouse and keyboard.
+  - Colour single keys by clicking them, dragging over them or typing their
+    names.
+  - Scenes, designs, animations and saved profiles on one screen, with
+    previews.
+  - The health of your disks, through `udisks2`.
+  - LCD overdrive, which needed the command before, and previews of the boot
+    logo.
+  - Several themes, for dark and light terminals.
+- `install.sh` installs it ready-made, after checking its checksum, or builds
+  it if you have Blood 0.0.28.
+
+### Changed
+- `venator tui --old` starts the previous Python interface. It is also used
+  where the new one can't run, and will be removed in a later release.
+- Calibration only starts with the charger connected.
+
+### Fixed
+- Battery, lightbar, USB charging and overdrive could fail or show wrong
+  values when they were used at the same moment. The kernel module now makes
+  one firmware call at a time, and reads battery and USB charging values twice
+  because Acer's own Linux driver can still get in between.
+- The keyboard timeout could turn the keyboard dark with no way to wake it, for
+  users outside the `input` group. It is now ignored for them.
+- On Arch, Debian and others, updating kept the old kernel module running until
+  the next reboot. The installer now replaces it.
+- `make uninstall` with `DESTDIR` no longer touches the running system.
+
 ## v1.0 (2026-12-31)
 
 The first numbered version. Tested on a PH16-71 with BIOS 1.18 and kernel

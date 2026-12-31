@@ -48,7 +48,7 @@ pub fn fan_dot(dx: f32, dy: f32, phase: f32) -> bool {
     if r > 9.6 { return false }
     // The blades bend back towards their tips.
     let at = std.f32.atan2(dy, dx) / FULL_TURN * FAN_BLADES.to_f32() - phase + r * 0.07
-    std.f32.rem_euclid(at, 1.0) < 0.56
+    turn(at) < 0.56
 }
 
 /// The outside and the inside of the frame around the blades.

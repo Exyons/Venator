@@ -1,0 +1,119 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Installs the terminal interface as $PREFIX/lib/venator/venator-tui.
+# Called by `make install`.
+#
+#   1. Builds it from tui-blood/ if the user has Blood 0.0.28, as that user,
+#      never as root.
+#   2. Otherwise downloads the ready-made program of this version from GitHub
+#      and installs it only if its SHA-256 checksum matches.
+#
+# If neither works, the rest of Venator still installs, so this never fails.
+# Blood itself is never installed.
+#
+# DESTDIR, PREFIX   as in the Makefile
+# VENATOR_TUI_URL   another place to download from
+set -u
+
+BLOOD_VERSION=0.0.28
+ASSET=venator-tui-x86_64
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$root/cli/venator")
+url=${VENATOR_TUI_URL:-https://github.com/Exyons/Venator/releases/download/v$version}
+target="${DESTDIR:-}${PREFIX:-/usr/local}/lib/venator/venator-tui"
+
+step() { printf '==> %s\n' "$*"; }
+warn() { printf '!! %s\n' "$*" >&2; }
+
+# Run a command without root's rights: as USER when we are root.
+as() {
+    local user=$1; shift
+    if [ "$(id -u)" -eq 0 ]; then runuser -u "$user" -- "$@"; else "$@"; fi
+}
+
+# --version only works if the system has everything the program needs.
+runs_here() { as "$1" "$2" --version >/dev/null 2>&1; }
+
+put_in_place() {
+    install -Dm755 "$1" "$target.new" && mv -f "$target.new" "$target" && return
+    rm -f "$target.new"
+    return 1
+}
+
+build() {
+    local user home blood out
+    if [ "$(id -u)" -eq 0 ]; then
+        user=${SUDO_USER:-}
+        [ -n "$user" ] && [ "$user" != root ] || return 1
+        home=$(getent passwd "$user" | cut -d: -f6)
+    else
+        user=$(id -un) home=${HOME:-}
+    fi
+    blood=$home/.blood/bin/blood
+    [ -n "$home" ] && [ -x "$blood" ] || return 1
+    case "$(as "$user" env HOME="$home" "$blood" --version 2>/dev/null </dev/null)" in
+        "blood $BLOOD_VERSION" | "blood $BLOOD_VERSION "*) ;;
+        *) return 1 ;;
+    esac
+    step "Building the interface with Blood $BLOOD_VERSION as $user (this can take a minute)"
+    out=$root/tui-blood/build/venator-tui
+    if as "$user" env HOME="$home" sh -c 'cd "$1" && mkdir -p build && exec "$2" build venator_tui.main --release -o "$3"' \
+            sh "$root/tui-blood" "$blood" "$out" </dev/null >"$tmp/build.log" 2>&1 &&
+            runs_here "$user" "$out" && put_in_place "$out"; then
+        return 0
+    fi
+    warn "Building the interface failed:"
+    tail -n 5 "$tmp/build.log" >&2
+    return 1
+}
+
+fetch() { # NAME
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp/$1" "$url/$1" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout=30 --tries=1 -O "$tmp/$1" "$url/$1"
+    else
+        return 1
+    fi
+}
+
+download() {
+    local wanted got
+    if [ "$(uname -m)" != x86_64 ]; then
+        warn "The ready-made interface needs a 64-bit Intel or AMD processor."
+        return 1
+    fi
+    step "Downloading the interface for v$version"
+    if ! fetch "$ASSET" || ! fetch SHA256SUMS; then
+        warn "Couldn't download the interface for v$version."
+        return 1
+    fi
+    wanted=$(awk -v name="$ASSET" '$2 == name || $2 == "*" name { print $1; exit }' "$tmp/SHA256SUMS")
+    got=$(sha256sum "$tmp/$ASSET" | cut -d' ' -f1)
+    if [ -z "$wanted" ] || [ "$wanted" != "$got" ]; then
+        warn "The downloaded interface has a wrong checksum. It was not installed."
+        return 1
+    fi
+    chmod 755 "$tmp/$ASSET"
+    if ! runs_here nobody "$tmp/$ASSET"; then
+        warn "The ready-made interface doesn't run here. It needs glibc 2.34 or newer."
+        return 1
+    fi
+    put_in_place "$tmp/$ASSET"
+}
+
+tmp=$(mktemp -d) || exit 0
+trap 'rm -rf "$tmp"' EXIT
+chmod 755 "$tmp"        # so that `nobody` can try the download
+
+if build || download; then
+    step "Installed the interface to $target"
+elif [ -e "$target" ]; then
+    warn "The interface that was already installed stays. Run this again to update it."
+else
+    warn "\`venator tui\` will start the previous Python interface instead."
+    warn "Everything else is installed as usual."
+fi
+exit 0

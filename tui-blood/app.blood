@@ -419,7 +419,7 @@ pub fn App.spin(mut a: App, now_ns: u64) -> bool {
         // Go on smoothly after the program was held up.
         let ms = std.num.min(100, (now_ns - before) / 1_000_000).to_f32()
         // Every pattern repeats, so a jump once an hour goes unnoticed.
-        if effects { a.clock = std.f32.rem_euclid(a.clock + ms / 1000.0, 3600.0) }
+        if effects { a.clock = turn((a.clock + ms / 1000.0) / 3600.0) * 3600.0 }
         for i in 0..a.hw.fans.len() {
             // Any faster would look like turning backwards.
             let speed = std.num.min(5600, a.hw.fans[i]).to_f32() / 4000.0

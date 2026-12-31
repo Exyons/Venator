@@ -188,6 +188,17 @@ enum venator_mode {
 struct class;
 extern struct class *venator_class;
 
+/* Held around every firmware (WMI) call of the battery, gaming and usb parts.
+ * The firmware passes all of them through one shared buffer, so calls at the
+ * same moment can get each other's reply. The mainline acer-wmi driver makes
+ * its own calls and doesn't take this lock. WMBH, which it uses too, is safe:
+ * ACPI runs that method for one caller at a time. Battery and usb replies only
+ * count once the firmware gave the same one twice in a row.
+ */
+struct mutex;
+extern struct mutex venator_wmi_lock;
+#define VENATOR_WMI_TRIES 6
+
 int  venator_battery_init(void);
 void venator_battery_exit(void);
 
