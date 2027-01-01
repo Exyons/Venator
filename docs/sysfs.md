@@ -1,6 +1,12 @@
-# sysfs ABI — `/sys/class/venator/keyboard<N>/`
+# Driver attributes
 
-Stable surface for `cli/venator` and any GUI. One device directory per matched keyboard MCU (currently always exactly one on PH16-71).
+Linux exposes the driver through sysfs, a filesystem of device controls.
+Use `ls /sys/class/venator/` to find the devices on your machine. Each
+matched keyboard has its own `keyboard<N>` directory. Substitute your
+device number for `0` in the examples.
+
+The tables use `rw` for readable and writable, `wo` for write-only and
+`u8` for a number from 0 to 255. EFF is the keyboard's effect byte.
 
 ## Control attributes
 
@@ -83,6 +89,7 @@ echo 1       > apply
 Off:
 
 ```bash
+cd /sys/class/venator/keyboard0
 echo off > mode
 echo 1   > apply
 ```
@@ -90,13 +97,16 @@ echo 1   > apply
 All keys green via per-key path:
 
 ```bash
+cd /sys/class/venator/keyboard0
 python3 -c "import sys; sys.stdout.buffer.write(bytes([0x00, 0xff, 0x00] * 128))" \
-    | sudo tee /sys/class/venator/keyboard0/frame >/dev/null
+    > frame
 echo perkey > mode
 echo 1      > apply
 ```
 
-## Lightbar zones: `/sys/class/venator/lightbar0/`
+## Lightbar zones
+
+Directory `/sys/class/venator/lightbar0/`
 
 | File          | Mode | Description |
 |---------------|------|-------------|
@@ -106,6 +116,7 @@ echo 1      > apply
 The colours show when `mode` is `zones`:
 
 ```bash
+cd /sys/class/venator/lightbar0
 echo "ff0000 00ff00 0000ff" > zone_colors
 echo 100   > brightness
 echo zones > mode
@@ -115,7 +126,9 @@ echo 1     > apply
 `zones` isn't a firmware effect. The module sends WMBH method 2 (switch the
 zones on), method 20 (brightness) and method 6 once per zone.
 
-## USB charging while off: `/sys/class/venator/usb0/`
+## USB charging while off
+
+Directory `/sys/class/venator/usb0/`
 
 | Attribute      | Mode | Values |
 |----------------|:----:|--------|

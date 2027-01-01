@@ -1,0 +1,81 @@
+site_name: Venator
+site_url: https://exyons.github.io/Venator/
+site_description: Linux lighting, power and battery controls for the Acer Predator Helios 16.
+repo_url: https://github.com/Exyons/Venator
+repo_name: Exyons/Venator
+edit_uri: !ENV [DOCS_EDIT_URI, edit/main/docs/]
+site_dir: build/docs
+hooks:
+  - docs_hooks.py
+watch:
+  - cli/designs
+  - cli/animations
+exclude_docs: |
+  superpowers/
+validation:
+  links:
+    anchors: warn
+
+theme:
+  name: material
+  logo: images/venator.svg
+  favicon: images/venator.svg
+  font: false
+  palette:
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  features:
+    - navigation.sections
+    - navigation.expand
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - search.highlight
+
+markdown_extensions:
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+extra_css:
+  - venator.css
+extra_javascript:
+  - preview.js
+
+nav:
+  - Overview: index.md
+  - Get started:
+      - Supported hardware: MODELS.md
+      - Installation: INSTALL.md
+      - Terminal interface: 01-terminal.md
+  - Lighting:
+      - Keyboard: 02-keyboard.md
+      - Lightbar and themes: 03-lightbar.md
+      - Profiles and login: 04-profiles.md
+      - Custom effects: 05-custom-effects.md
+      - Lighting examples: 12-examples.md
+  - System:
+      - Power and cooling: 06-power.md
+      - Battery and USB: 07-battery.md
+      - Boot logo and display: 08-boot-logo.md
+  - Reference:
+      - Troubleshooting: 09-troubleshooting.md
+      - How Venator works: 10-architecture.md
+      - Driver attributes: sysfs.md
+      - Contributing: 11-contributing.md
+      - Changelog: https://github.com/Exyons/Venator/blob/main/CHANGELOG.md

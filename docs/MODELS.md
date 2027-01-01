@@ -1,31 +1,60 @@
-# Model support matrix
+# Supported hardware
 
-The driver is gated by DMI matching; only models in the "tested" column
-will be probed. Everything else falls through to `acer_wmi`.
+Venator targets the **Acer Predator Helios 16 (PH16-71)**. The similar
+**PHN16-71** is a Helios Neo with a different keyboard controller.
+Neither the PHN16-71 nor PHN16-72 has confirmed Venator support.
 
-## Status legend
+## Identify your laptop
 
-- ✅ working — feature confirmed by the maintainer or a reproducible report
-- 🟡 partial — loads, hardware responds, but not all sub-features
-- ❌ broken — known not to work, do not enable
-- ⬜ untested — no data either way; do not enable
+```bash
+cat /sys/class/dmi/id/product_name
+cat /sys/class/dmi/id/bios_version
+uname -r
+lsusb -d 04f2:0117
+```
 
-## Matrix
+The last command uses `lsusb` from `usbutils`. On a PH16-71 it should
+find the Chicony keyboard controller. That USB identifier only tells you
+about the keyboard. The rear lightbar, battery and USB charging use separate
+firmware interfaces and can be available independently.
 
-| `system-product-name` | BIOS range | RGB | Turbo | Fans | Battery | Notes |
-|-----------------------|------------|-----|-------|------|---------|-------|
-| Predator PH16-71      | INSYDE V1.16 (2023-11-02) | ⬜ HID-PERKEY path planned | ⬜ | ⬜ | ⬜ | **primary target** — `04F2:0117` USB HID, codename `Helios_16_Discovery_RTX` |
-| Predator PHN16-71     |            | (Linuwu-Sense) | ⬜ | ⬜ | ⬜ | Helios Neo — different chassis, EC/WMI 4-zone keyboard |
-| Predator PHN16-72     |            | ⬜  | ⬜    | ⬜   | ⬜      |       |
-| _add as reports come in_ |         |     |       |      |         |       |
+## What works on the PH16-71
 
-## Adding a model
+| Feature | Support |
+| --- | --- |
+| Keyboard | Built-in effects, individual keys, images and animations over USB |
+| Rear lightbar | Firmware effects, static colour and three independent zones |
+| Power | Modes exposed by the Linux `acer-wmi` driver and automatic switching on battery |
+| Cooling | Fan speeds and temperatures. Manual fan control is planned. |
+| Battery | 80% charge limit and calibration |
+| USB charging | Charge a device through the marked port while the laptop is off |
+| Startup | Custom boot logo on the firmware partition |
 
-1. Collect the machine's identity: `cat /sys/class/dmi/id/product_name`
-   and the keyboard's USB id from `lsusb` (the PH16-71 is `04F2:0117`).
-2. Open an issue with that info, plus the contents of `/sys/class/venator/`
-   once the module is loaded (or a note that the keyboard stays dark).
-3. If the USB-HID id and WMI GUIDs match the PH16-71, add a DMI match row
-   in `kernel/venator-main.c` and a row to this table.
-4. If they differ, treat it as a new target and coordinate in the issue
-   before enabling — the wire protocol may not be identical.
+## Tested configurations
+
+| Device   | OS        | Kernel                    | BIOS | Tested version |
+| -------- | --------- | ------------------------- | ---- | -------------- |
+| PH16-71  | Fedora 43 | `7.0.9-105.fc43.x86_64`   | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre-release) |
+| PH16-71  | Fedora 43 | `7.0.10-101.fc43.x86_64`  | 1.16 | [`69ad0a6`](https://github.com/Exyons/Venator/commit/69ad0a6) (pre-release) |
+| PH16-71  | CachyOS   | `7.0.12-1-cachyos`        | 1.16 | [`63f4d08`](https://github.com/Exyons/Venator/commit/63f4d08) |
+| PH16-71  | CachyOS   | `7.1.2-3-cachyos`         | 1.16 | [`dc5d70c`](https://github.com/Exyons/Venator/commit/dc5d70c) |
+| PH16-71  | CachyOS   | `7.2.4-3-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.2.8-2-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1, [`d5420f9`](https://github.com/Exyons/Venator/commit/d5420f9) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1.1, [`cdecc7a`](https://github.com/Exyons/Venator/commit/cdecc7a) |
+
+Each row covers Venator as it was at that commit. Features added later weren't
+part of that test. The pre-release rows were tested just before the first public
+commit.
+
+## Report another model
+
+[Open a hardware report](https://github.com/Exyons/Venator/issues/new)
+with your product name, BIOS version, distribution, kernel, keyboard USB
+identifier and Venator version. If already installed, include the entries in
+`/sys/class/venator/` and say which features worked. Omit serial numbers.
+
+A matching product name alone cannot establish compatibility. Discuss any
+differences in USB or firmware interfaces before trying hardware writes.
