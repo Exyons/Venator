@@ -55,12 +55,15 @@ build and writes the static site to `build/docs/`. Commit the sources only.
 
 ## Publish the site
 
-In the repository’s **Settings → Pages**, select **GitHub Actions** as the
-publishing source. The [documentation workflow](https://github.com/Exyons/Venator/blob/main/.github/workflows/docs.yml)
-checks documentation pull requests. Changes to the docs, presets, build hook,
-configuration, dependencies or workflow on `main` build and deploy to
-[GitHub Pages](https://exyons.github.io/Venator/). For a manual deployment,
-run the Documentation workflow on `main`. See
+The [Documentation workflow](https://github.com/Exyons/Venator/actions)
+checks pull requests and publishes changes to the docs, presets, build
+hook, configuration or dependencies on `docs/github-pages` or `main`.
+Both branches publish to [the same site](https://exyons.github.io/Venator/).
+Keep the publishing branch up to date before pushing.
+
+In **Settings → Pages**, select **GitHub Actions** as the source. The
+`github-pages` environment must allow the publishing branch. Once the
+workflow is on `main`, you can also run it manually there. See
 [GitHub’s workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
 
 ## Release Venator

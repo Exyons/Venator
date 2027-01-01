@@ -11,7 +11,7 @@ on:
       - 'requirements-docs.txt'
       - '.github/workflows/docs.yml'
   push:
-    branches: [main]
+    branches: [main, docs/github-pages]
     paths:
       - 'docs/**'
       - 'docs_hooks.py'
@@ -37,13 +37,15 @@ jobs:
           cache-dependency-path: requirements-docs.txt
       - run: python -m pip install -r requirements-docs.txt
       - run: python -m mkdocs build --strict
+        env:
+          DOCS_EDIT_URI: edit/${{ github.ref_name }}/docs/
       - uses: actions/upload-pages-artifact@v4
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         with:
           path: build/docs
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     permissions:

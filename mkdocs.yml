@@ -3,7 +3,7 @@ site_url: https://exyons.github.io/Venator/
 site_description: Linux lighting, power and battery controls for the Acer Predator Helios 16.
 repo_url: https://github.com/Exyons/Venator
 repo_name: Exyons/Venator
-edit_uri: edit/main/docs/
+edit_uri: !ENV [DOCS_EDIT_URI, edit/main/docs/]
 site_dir: build/docs
 hooks:
   - docs_hooks.py
