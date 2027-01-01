@@ -18,7 +18,8 @@ pub struct Scene {
 /// The same file, whatever it looks like now.
 pub fn Scene.same(s: Scene, other: Scene) -> bool { s.kind == other.kind && s.name == other.name }
 
-/// The profile `venator` keeps by itself and brings back at login.
+/// The profile `venator` keeps by itself: how everything looks now, for the
+/// next login and after the timeout. It isn't one of the user's own.
 pub const LOGIN_PROFILE: str = "default"
 
 pub fn SceneKind.word(k: SceneKind) -> str {
@@ -55,7 +56,7 @@ pub fn list_scenes(p: Paths) -> Vec<Scene> needs { std.sys.Fs } {
                 for end in endings {
                     if !file.ends_with(end) { continue }
                     let name: str = file[..file.len() - end.len()].clone()
-                    if name.is_empty() || name.starts_with("_") || name == "README" { continue }
+                    if name.is_empty() || name.starts_with("_") || name == "README" || (kind == .Profile && name == LOGIN_PROFILE) { continue }
                     let known = false
                     for n in names { if n.0 == name { known = true } }
                     if known { continue }
@@ -100,14 +101,14 @@ pub fn apply_args(s: Scene, timeout: u8) -> Vec<str> {
         .Theme => ["unified", "apply"],
         .Design => ["rgb", "design"],
         .Animation => ["rgb", "animate"],
-        // A profile has its own timeout.
-        .Profile => return profile_args("load", s.name),
+        // Also without one, because a profile can have its own.
+        .Profile => return with_name(["profile", "load", "--timeout", "$timeout"], s.name),
     }
     if timeout > 0 { put_arg(mut args, "--timeout", "$timeout") }
     with_name(move args, s.name)
 }
 
-/// `verb` is `load`, `save` or `delete`.
+/// `verb` is `save` or `delete`.
 pub fn profile_args(verb: str, name: str) -> Vec<str> { with_name(["profile", verb.clone()], name) }
 
 /// Why a new profile can't have this name, if it can't.

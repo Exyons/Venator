@@ -25,9 +25,27 @@ and lightbar. It can also remember a running keyboard animation. The
 `venator-restore` service loads this profile when you log in and applies the
 power policy for the current source.
 
-On v1.1, loading a named profile can leave the previous login settings in
-place. Check `venator profile show default` to see what will return.
-To test the login restore immediately, run `venator profile load default`.
+Since **v1.1.1**, loading a named profile also updates `default`. The
+**Scenes** screen shows your own saved profiles and hides `default`.
+Use `venator profile show default` to check what will return, or
+`venator profile load default` to restore it immediately.
+
+## Load a profile with an idle timer
+
+To restore the layout above and switch off its lights after 30 seconds
+without a keypress, run the following.
+
+```bash
+venator profile load my-setup --timeout 30
+```
+
+Press a key to wake the lights. The timer accepts 0–60 seconds. Set it to
+`0` to disable the timer. In the terminal interface, loading a profile
+keeps the timeout you chose on the **System** screen.
+
+If an older version saved a profile or theme as `off` while the keyboard
+was asleep, recreate the lighting and save it again. Version 1.1.1
+remembers the lit mode even when you save during a timeout.
 
 ## Check the services
 

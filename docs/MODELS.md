@@ -43,6 +43,7 @@ firmware interfaces and can be available independently.
 | PH16-71  | CachyOS   | `7.3.1-1-cachyos`         | 1.18 | [`edb326e`](https://github.com/Exyons/Venator/commit/edb326e) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.0, [`4c3fb70`](https://github.com/Exyons/Venator/commit/4c3fb70) |
 | PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1, [`d5420f9`](https://github.com/Exyons/Venator/commit/d5420f9) |
+| PH16-71  | CachyOS   | `7.4.0-6-cachyos`         | 1.18 | v1.1.1, [`cdecc7a`](https://github.com/Exyons/Venator/commit/cdecc7a) |
 
 Each row covers Venator as it was at that commit. Features added later weren't
 part of that test. The pre-release rows were tested just before the first public

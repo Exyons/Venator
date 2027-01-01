@@ -184,15 +184,14 @@ pub fn frame_from_bytes(bytes: [u8]) -> Vec<Rgb> {
     out
 }
 
+/// The folder of the first keyboard, the one that `venator` uses too.
+pub fn keyboard_dir(class: str) -> Option<str> needs { std.sys.Fs } {
+    for name in names_in(class) { if name.starts_with("keyboard") { return .Some(std.path.join(class, name)) } }
+    .None
+}
+
 priv fn read_keyboard(class: str) -> Option<Keyboard> needs { std.sys.Fs } {
-    let dir = ""
-    for name in names_in(class) {
-        if name.starts_with("keyboard") {
-            dir = std.path.join(class, name)
-            break
-        }
-    }
-    if dir.is_empty() { return .None }
+    let .Some(dir) = keyboard_dir(class) else { return .None }
     let raw = try std.sys.Fs.read(std.path.join(dir, "frame"))
     let frame = match raw {
         .Ok(bytes) => frame_from_bytes(bytes.view_of()),

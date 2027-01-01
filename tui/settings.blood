@@ -2,7 +2,7 @@
 // The switches of the Battery and System screens, and the boot logo's path.
 namespace venator_tui
 
-pub const VERSION: str = "1.1"
+pub const VERSION: str = "1.1.1"
 
 /// A setting that lives in the firmware. On is 1; USB charging is the
 /// percentage it stops at, or 0.

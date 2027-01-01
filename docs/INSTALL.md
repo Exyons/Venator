@@ -116,6 +116,10 @@ Try the [terminal interface](01-terminal.md) or set a colour from the
 [command line](02-keyboard.md). If a check fails, see
 [troubleshooting](09-troubleshooting.md).
 
+To bring back a saved keyboard profile at login, load it once with
+`venator profile load NAME`. Venator remembers the last settings you
+applied. See [profiles and login](04-profiles.md) for a full example.
+
 ## What gets installed
 
 | Location | Purpose |

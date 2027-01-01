@@ -76,7 +76,7 @@ SCRIPT_PATH = str(Path(__file__).resolve())
 
 # Keep in step with MODULE_VERSION in kernel/venator-main.c and
 # PACKAGE_VERSION in kernel/dkms.conf.
-VERSION = "1.1"
+VERSION = "1.1.1"
 
 # --timeout default. 0 = no auto-limit (the natural behaviour for both
 # static and animation modes). Capped at 60 per the user-facing contract.
@@ -145,10 +145,11 @@ def find_device() -> Path:
     kbds = sorted(p for p in SYSFS_ROOT.iterdir()
                   if p.is_dir() and p.name.startswith("keyboard"))
     if not kbds:
-        # Fall back to "any dir with a `mode` attr" so we keep working
-        # if a future revision renames the device class.
+        # Fall back to any dir with the keyboard's attributes so we keep
+        # working if a future revision renames the device class. The
+        # lightbar has a `mode` too, but no `apply`.
         for p in sorted(SYSFS_ROOT.iterdir()):
-            if p.is_dir() and (p / "mode").exists():
+            if (p / "mode").exists() and (p / "apply").exists():
                 return p
         die(f"no keyboard device under {SYSFS_ROOT}")
     return kbds[0]
@@ -486,6 +487,32 @@ def save_keymap(m: dict, path: Path | None = None) -> Path:
     return path
 
 
+def lit_mode(dev: Path) -> str:
+    """The keyboard's mode, or the one a key press will bring back if the
+    timeout has turned the light off. The background worker does that with
+    mode=off, which must not be saved or built on: only the mode is lost,
+    colour, frame and brightness are still there.
+    """
+    mode = read_text_attr(dev, "mode")
+    if mode != "off":
+        return mode
+    try:
+        pid = int(BG_PID_FILE.read_text().strip())
+        worker = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return mode
+    if b"--anim" in worker:
+        return "perkey"
+    if b"--keepalive" in worker:
+        try:
+            saved = json.loads((PROFILE_DIR / f"{DEFAULT_PROFILE_NAME}.json").read_text())
+        except (OSError, ValueError):
+            return mode
+        if saved.get("mode") in MODES:
+            return saved["mode"]
+    return mode
+
+
 def base_frame_from_state(dev: Path) -> bytearray:
     """Return a 384-byte buffer reflecting the keyboard's current visual
     state, suitable for layering per-key edits onto.
@@ -650,7 +677,7 @@ def _turn_off(dev: Path) -> None:
 # our custom designs / animations the mode=off state we set at the timeout
 # deadline puts the EC into "active zero-brightness", which suppresses its
 # wake. So we replicate the wake behaviour in userspace by reading
-# struct input_event from /dev/input/by-path/*-event-kbd ourselves.
+# struct input_event from every keyboard in /dev/input ourselves.
 #
 # Requires the worker's UID to be in the `input` group (install.sh adds
 # the invoking user). When the worker can't open any event devices we
@@ -667,68 +694,104 @@ _KEY_KBDILLUMDOWN = 229
 _KEY_KBDILLUMUP   = 230
 
 
-def _open_keyboard_event_devices() -> list[int]:
-    fds: list[int] = []
-    for path in glob.glob("/dev/input/by-path/*-event-kbd"):
-        try:
-            fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
-        except OSError:
-            continue
-    return fds
+INPUT_DEV_DIR   = Path("/dev/input")
+INPUT_CLASS_DIR = Path("/sys/class/input")
+# Every keyboard has these; mice, power buttons and jacks don't.
+_KEYBOARD_KEYS = (28, 57, *range(16, 26))    # Enter, Space, Q to P
 
 
-def _drain_kbd_events_ex(fds: list[int]) -> tuple[bool, int]:
-    """Read pending events from any fd. Returns (saw_press, bright_delta):
-
-      saw_press     True if at least one key PRESS (value=1) was seen —
-                    drives wake-on-keypress.
-      bright_delta  net brightness-key steps (+1 per KBDILLUMUP, -1 per
-                    KBDILLUMDOWN), counting press AND autorepeat so a
-                    held key keeps ramping.
+class KeyPresses:
+    """Key presses on any keyboard, also on virtual ones: key remappers and
+    hotkey programs take over the real keyboards, which are silent from then
+    on, and pass everything on through a virtual one. Those programs can start
+    later and keyboards can be plugged in, so it looks again now and then.
+    False while there is no keyboard it may read.
     """
-    if not fds:
-        return (False, 0)
-    try:
-        ready, _, _ = select.select(fds, [], [], 0)
-    except (OSError, ValueError):
-        return (False, 0)
-    saw = False
-    delta = 0
-    for fd in ready:
+    LOOK_AGAIN_S = 2.0
+
+    def __init__(self) -> None:
+        self._fds: dict[str, int] = {}
+        self._look()
+
+    def __bool__(self) -> bool:
+        return bool(self._fds)
+
+    @staticmethod
+    def _is_keyboard(name: str) -> bool:
+        keys = 0
         try:
-            data = os.read(fd, _INPUT_EVENT_SIZE * 64)
-        except (BlockingIOError, OSError):
-            continue
-        for i in range(0, len(data), _INPUT_EVENT_SIZE):
-            chunk = data[i:i + _INPUT_EVENT_SIZE]
-            if len(chunk) < _INPUT_EVENT_SIZE:
-                break
-            ev_type  = int.from_bytes(chunk[16:18], "little")
-            ev_code  = int.from_bytes(chunk[18:20], "little")
-            ev_value = int.from_bytes(chunk[20:24], "little", signed=True)
-            if ev_type != _EV_KEY:
-                continue
-            if ev_value == 1:
-                saw = True
-            if ev_value in (1, 2):   # press or autorepeat
-                if ev_code == _KEY_KBDILLUMUP:
-                    delta += 1
-                elif ev_code == _KEY_KBDILLUMDOWN:
-                    delta -= 1
-    return (saw, delta)
+            text = (INPUT_CLASS_DIR / name / "device/capabilities/key").read_text()
+            for word in text.split():
+                keys = keys << 64 | int(word, 16)
+        except (OSError, ValueError):
+            return False
+        return all(keys >> code & 1 for code in _KEYBOARD_KEYS)
 
-
-def _drain_kbd_events(fds: list[int]) -> bool:
-    """Back-compat wrapper: True if any key PRESS was seen."""
-    return _drain_kbd_events_ex(fds)[0]
-
-
-def _close_fds(fds: list[int]) -> None:
-    for fd in fds:
+    def _look(self) -> None:
+        self._look_at = time.monotonic() + self.LOOK_AGAIN_S
         try:
-            os.close(fd)
+            names = [n for n in os.listdir(INPUT_DEV_DIR) if n.startswith("event")]
         except OSError:
-            pass
+            return
+        for name in names:
+            if name in self._fds or not self._is_keyboard(name):
+                continue
+            try:
+                self._fds[name] = os.open(INPUT_DEV_DIR / name, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                pass    # not allowed, or gone again
+
+    def poll(self) -> tuple[bool, int]:
+        """What happened since the last time: (saw_press, bright_delta).
+
+          saw_press     True if at least one key PRESS (value=1) was seen —
+                        drives wake-on-keypress.
+          bright_delta  net brightness-key steps (+1 per KBDILLUMUP, -1 per
+                        KBDILLUMDOWN), counting press AND autorepeat so a
+                        held key keeps ramping.
+        """
+        if time.monotonic() >= self._look_at:
+            self._look()
+        saw = False
+        delta = 0
+        try:
+            ready, _, _ = select.select(list(self._fds.values()), [], [], 0)
+        except (OSError, ValueError):
+            return (False, 0)
+        for name, fd in list(self._fds.items()):
+            if fd not in ready:
+                continue
+            try:
+                data = os.read(fd, _INPUT_EVENT_SIZE * 64)
+            except BlockingIOError:
+                continue
+            except OSError:
+                # Unplugged. Another keyboard can get the same name.
+                os.close(self._fds.pop(name))
+                continue
+            for i in range(0, len(data) - _INPUT_EVENT_SIZE + 1, _INPUT_EVENT_SIZE):
+                chunk = data[i:i + _INPUT_EVENT_SIZE]
+                ev_type  = int.from_bytes(chunk[16:18], "little")
+                ev_code  = int.from_bytes(chunk[18:20], "little")
+                ev_value = int.from_bytes(chunk[20:24], "little", signed=True)
+                if ev_type != _EV_KEY:
+                    continue
+                if ev_value == 1:
+                    saw = True
+                if ev_value in (1, 2):   # press or autorepeat
+                    if ev_code == _KEY_KBDILLUMUP:
+                        delta += 1
+                    elif ev_code == _KEY_KBDILLUMDOWN:
+                        delta -= 1
+        return (saw, delta)
+
+    def close(self) -> None:
+        for fd in self._fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._fds.clear()
 
 
 def _restore_static_default(dev: Path) -> None:
@@ -768,7 +831,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
 
     timeout == 0  (default):   render forever, no idle handling.
     timeout >  0:              after `timeout` seconds with no keypress
-                               on any /dev/input/by-path/*-event-kbd,
+                               on any keyboard,
                                turn LEDs off (mode=off) AND pause rendering.
                                When a key is pressed, restore mode=perkey,
                                re-set brightness, and resume rendering at
@@ -803,7 +866,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
     # Always open the kbd event devices (not just for the idle timeout)
     # so the brightness keys work even with timeout=0. Degrades silently
     # to "no brightness keys" if we can't open them (no input group).
-    kbd_fds = _open_keyboard_event_devices()
+    keys = KeyPresses()
 
     elapsed       = 0.0                # animation-time accumulator (excludes paused durations)
     last_tick     = time.monotonic()   # wall-clock at last frame
@@ -814,7 +877,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
         while True:
             now = time.monotonic()
 
-            saw_press, bright_delta = _drain_kbd_events_ex(kbd_fds)
+            saw_press, bright_delta = keys.poll()
 
             # Fn brightness keys: fold into cur_bright and push to sysfs so
             # the next frame's apply uses it. Works whether or not a
@@ -826,7 +889,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
                 except SystemExit:
                     pass
 
-            if kbd_fds and saw_press:
+            if saw_press:
                 last_activity = now
                 if paused:
                     # Wake: restore perkey mode + brightness, then resume rendering.
@@ -839,7 +902,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
                     last_tick = now    # don't count the paused interval as animation time
 
             # Without key presses to wake it, it would stay dark.
-            if kbd_fds and not paused and timeout > 0 and (now - last_activity) > timeout:
+            if keys and not paused and timeout > 0 and (now - last_activity) > timeout:
                 paused = True
                 _turn_off(dev)
 
@@ -874,7 +937,7 @@ def _loop_animation(name: str, brightness: int | None, timeout: int = 0) -> None
             if sleep_for > 0:
                 time.sleep(sleep_for)
     finally:
-        _close_fds(kbd_fds)
+        keys.close()
 
 
 def _loop_keepalive(timeout: int = 0) -> None:
@@ -884,7 +947,7 @@ def _loop_keepalive(timeout: int = 0) -> None:
     timeout >  0: re-poke `apply` every KEEPALIVE_INTERVAL_S to override the
                   EC's natural idle-dim while the user is active. After
                   `timeout` seconds with no keypress on any
-                  /dev/input/by-path/*-event-kbd, mode=off + apply (LEDs
+                  keyboard, mode=off + apply (LEDs
                   go dark). When a key is pressed, re-apply the saved
                   default profile (restores the design frame) and resume.
                   Runs until killed.
@@ -892,8 +955,8 @@ def _loop_keepalive(timeout: int = 0) -> None:
     if timeout <= 0:
         return
     dev = find_device()
-    kbd_fds = _open_keyboard_event_devices()
-    if not kbd_fds:
+    keys = KeyPresses()
+    if not keys:
         sys.stderr.write("timeout ignored: can't see key presses, so the "
                          "keyboard couldn't be lit again (join the 'input' "
                          "group)\n")
@@ -907,14 +970,14 @@ def _loop_keepalive(timeout: int = 0) -> None:
         while True:
             now = time.monotonic()
 
-            if kbd_fds and _drain_kbd_events(kbd_fds):
+            if keys.poll()[0]:
                 last_activity = now
                 if not leds_on:
                     _restore_static_default(dev)
                     leds_on = True
                     last_apply = now
 
-            if leds_on and (now - last_activity) > timeout:
+            if leds_on and keys and (now - last_activity) > timeout:
                 _turn_off(dev)
                 leds_on = False
 
@@ -927,7 +990,7 @@ def _loop_keepalive(timeout: int = 0) -> None:
 
             time.sleep(0.3)
     finally:
-        _close_fds(kbd_fds)
+        keys.close()
 
 
 def cmd__run_loop(args: argparse.Namespace) -> None:
@@ -1280,11 +1343,13 @@ def cmd_rgb_design(args: argparse.Namespace) -> None:
 
 
 def cmd_rgb_key(args: argparse.Namespace) -> None:
-    stop_background()
     r, g, b = parse_rgb(args.color)
     km = load_keymap()
     cells = resolve_key_names([args.name], km)
     dev = find_device()
+    # The other keys stay as they are, also when the timeout made them dark.
+    write_text_attr(dev, "mode", lit_mode(dev))
+    stop_background()
     if args.brightness is not None:
         write_text_attr(dev, "brightness", str(args.brightness))
     apply_cell_edits(dev, [(cells[0], r, g, b)])
@@ -1293,7 +1358,6 @@ def cmd_rgb_key(args: argparse.Namespace) -> None:
 
 
 def cmd_rgb_keys(args: argparse.Namespace) -> None:
-    stop_background()
     names = [n.strip() for n in args.names.split(",") if n.strip()]
     if not names:
         die("no key names given")
@@ -1301,6 +1365,9 @@ def cmd_rgb_keys(args: argparse.Namespace) -> None:
     km = load_keymap()
     cells = resolve_key_names(names, km)
     dev = find_device()
+    # The other keys stay as they are, also when the timeout made them dark.
+    write_text_attr(dev, "mode", lit_mode(dev))
+    stop_background()
     if args.brightness is not None:
         write_text_attr(dev, "brightness", str(args.brightness))
     apply_cell_edits(dev, [(c, r, g, b) for c in cells])
@@ -1344,7 +1411,7 @@ def cmd_map_discover(args: argparse.Namespace) -> None:
     dev = find_device()
 
     # Backup current state for restoration on exit.
-    backup_mode       = read_text_attr(dev, "mode")
+    backup_mode       = lit_mode(dev)
     backup_color      = read_text_attr(dev, "color")
     backup_brightness = read_text_attr(dev, "brightness")
     try:
@@ -3058,7 +3125,7 @@ def cmd_unified_save(args: argparse.Namespace) -> None:
     """
     dev = find_device()
     kb = {
-        "mode":  read_text_attr(dev, "mode"),
+        "mode":  lit_mode(dev),
         "color": "#" + read_text_attr(dev, "color"),
         "brightness": int(read_text_attr(dev, "brightness") or "200"),
     }
@@ -3537,6 +3604,7 @@ def cmd_profile_save(args: argparse.Namespace) -> None:
     snapshot: dict[str, object] = {
         k: read_text_attr(dev, k) for k in PROFILE_KEYS
     }
+    snapshot["mode"] = lit_mode(dev)
     frame_path = dev / "frame"
     if frame_path.exists():
         try:
@@ -3560,6 +3628,12 @@ def cmd_profile_save(args: argparse.Namespace) -> None:
 
 
 def cmd_profile_load(args: argparse.Namespace) -> None:
+    """Apply a profile. Any other than the 'default' one is then saved as
+    that, like every other change, because 'default' is what comes back at
+    login and after the keyboard timeout. The login service loads 'default'
+    itself, which must not change it: the hardware may not be complete yet.
+    """
+    keep = args.name != DEFAULT_PROFILE_NAME or args.timeout is not None
     src = PROFILE_DIR / f"{args.name}.json"
     if not src.exists():
         die(f"profile not found: {src}")
@@ -3594,11 +3668,14 @@ def cmd_profile_load(args: argparse.Namespace) -> None:
         sys.stderr.write(
             "profile load: no keyboard sysfs (yet); "
             "lightbar half restored, keyboard half skipped\n")
+        if keep and isinstance(snap.get("lightbar"), dict):
+            _autosave_lightbar()
         return
     stop_background()
 
     try:
-        timeout = int(snap.get("timeout", DEFAULT_TIMEOUT_S))
+        timeout = int(snap.get("timeout", DEFAULT_TIMEOUT_S)
+                      if args.timeout is None else args.timeout)
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT_S
     if not (0 <= timeout <= TIMEOUT_MAX_S):
@@ -3616,6 +3693,9 @@ def cmd_profile_load(args: argparse.Namespace) -> None:
         # the animator's first frame.
         if b is not None:
             write_text_attr(dev, "brightness", str(b))
+        if keep:
+            write_text_attr(dev, "mode", "perkey")
+            save_default(dev, animation_name=anim, timeout=timeout)
         start_animator(anim, b, timeout)
         print(f"resumed animation '{anim}' (timeout={timeout}s)")
         return
@@ -3637,6 +3717,9 @@ def cmd_profile_load(args: argparse.Namespace) -> None:
         commit(dev)
     except (PermissionError, OSError) as e:
         sys.stderr.write(f"profile load: commit failed: {e}\n")
+    # Before the worker starts, which restores the 'default' profile.
+    if keep:
+        save_default(dev, timeout=timeout)
     # Spawn a keepalive worker honouring the saved timeout. With
     # timeout=0 it runs forever; otherwise it exits + turns off LEDs at
     # the deadline.
@@ -3850,7 +3933,11 @@ def build_parser() -> argparse.ArgumentParser:
     prof = sub.add_parser("profile", help="save / load named profiles").add_subparsers(dest="prof_cmd", required=True)
 
     ps = prof.add_parser("save"); ps.add_argument("name"); ps.set_defaults(func=cmd_profile_save)
-    pl = prof.add_parser("load"); pl.add_argument("name"); pl.set_defaults(func=cmd_profile_load)
+    pl = prof.add_parser("load"); pl.add_argument("name")
+    pl.add_argument("--timeout", type=parse_timeout, default=None,
+                    help=f"turn the keyboard light off after this many seconds without a "
+                         f"key press (0..{TIMEOUT_MAX_S}, 0 = never), whatever the profile says")
+    pl.set_defaults(func=cmd_profile_load)
     prof.add_parser("list").set_defaults(func=cmd_profile_list)
     pd = prof.add_parser("delete"); pd.add_argument("name"); pd.set_defaults(func=cmd_profile_delete)
     psh = prof.add_parser("show",

@@ -7,7 +7,7 @@ line for scripts.
 
 **[Documentation](https://exyons.github.io/Venator/)** ·
 [Read on GitHub](docs/index.md) · [Tested hardware](docs/MODELS.md) ·
-[Changelog](CHANGELOG.md)
+[v1.1.1 changelog](CHANGELOG.md)
 
 ![Venator’s Lights screen with independent keyboard and lightbar controls](docs/images/tui.png)
 

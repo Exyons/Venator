@@ -98,6 +98,18 @@ test "keyboard bytes" {
     }
 }
 
+test "a keyboard with another number" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = fake_sys(tmp.path())?
+        let class = std.path.join(p.sys, "class/venator")
+        std.sys.Fs.rename(std.path.join(class, "keyboard0"), std.path.join(class, "keyboard1"))?
+        write_keyboard(p, KbLive.Solid { color: rgb("#00ff80"), brightness: 90 })?
+        assert text_of(p, "keyboard1/color") == "#00ff80" && text_of(p, "keyboard1/apply") == "1"
+    }
+}
+
 test "lightbar bytes" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

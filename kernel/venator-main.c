@@ -742,4 +742,4 @@ module_exit(venator_exit);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Predator-Sense Linux contributors");
 MODULE_DESCRIPTION("Acer Predator Helios 16 PH16-71 RGB keyboard driver");
-MODULE_VERSION("1.1");
+MODULE_VERSION("1.1.1");

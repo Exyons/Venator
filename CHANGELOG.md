@@ -4,6 +4,32 @@ New features raise the second number (1.1). Fix-only releases add a third
 (1.0.1). Changes that break existing commands or saved profiles raise the
 first (2.0).
 
+## v1.1.1 (2026-12-31)
+
+### Changed
+- The Scenes screen only shows profiles that you saved. `default`, where
+  Venator keeps the current look for the next login, is no longer among them.
+
+### Fixed
+- A saved profile that you load now comes back at the next login. Before, the
+  last look set by hand came back instead, also after the keyboard timeout.
+- With a key remapper or a hotkey program such as the one of GPU Screen
+  Recorder running, the keyboard timeout turned the light off even while
+  typing, and no key brought it back.
+- A profile or theme saved while the keyboard timeout had turned the light off
+  was saved as "off", so loading it left the keyboard dark. Profiles saved that
+  way by an older version have to be saved again.
+- `venator rgb key` and `rgb keys` no longer wipe the other painted keys when
+  the timeout had turned the light off.
+- Loading a profile in the interface no longer turns the keyboard timeout off.
+  For the command there is `venator profile load NAME --timeout SECONDS`.
+- The interface is also installed on systems that don't run programs from
+  `/tmp`. The installer said that glibc was too old there.
+- Colours changed in the interface reach the keyboard if the driver gave it
+  another number than 0.
+- Without a keyboard, for example while it is still starting at login, the
+  command no longer takes the lightbar for one.
+
 ## v1.1 (2026-12-31)
 
 ### Added

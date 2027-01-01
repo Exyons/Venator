@@ -17,7 +17,7 @@ priv fn fake_scenes(root: str) -> Paths needs { std.sys.Fs } fails { std.sys.IoE
 
 priv fn some_scenes() -> Vec<Scene> {
     [Scene { kind: .Theme, name: "ocean" }, Scene { kind: .Design, name: "coding" }, Scene { kind: .Animation, name: "comet" }, Scene { kind: .Animation, name: "ocean" }
-        Scene { kind: .Profile, name: "default" }, Scene { kind: .Profile, name: "gaming" }]
+        Scene { kind: .Profile, name: "gaming" }]
 }
 
 /// The app on the Scenes screen, with the list loaded.
@@ -39,7 +39,8 @@ test "lists all kinds" {
         assert scene_names(list, .Theme) == "mine,ocean"
         assert scene_names(list, .Design) == "coding,sunset"
         assert scene_names(list, .Animation) == "comet,wave"
-        assert scene_names(list, .Profile) == "default,gaming"
+        // Not `default`, which `venator` keeps for itself.
+        assert scene_names(list, .Profile) == "gaming"
     }
 }
 
@@ -71,11 +72,11 @@ test "empty folders" {
 
 test "filter matches name and kind" {
     let list = some_scenes()
-    assert matching(list, "", .None).len() == 6
+    assert matching(list, "", .None).len() == 5
     assert matching(list, "OCE", .None).len() == 2
     assert matching(list, "animation", .None).len() == 2
     assert matching(list, "ocean anim", .None) == [Scene { kind: .Animation, name: "ocean" }]
-    assert matching(list, "", .Some(.Profile)).len() == 2
+    assert matching(list, "", .Some(.Profile)).len() == 1
     assert matching(list, "ocean", .Some(.Theme)).len() == 1
     assert matching(list, "nothing", .None).is_empty()
 }
@@ -84,7 +85,8 @@ test "apply commands" {
     assert apply_args(Scene { kind: .Theme, name: "ocean" }, 0) == ["unified", "apply", "ocean"]
     assert apply_args(Scene { kind: .Design, name: "coding" }, 0) == ["rgb", "design", "coding"]
     assert apply_args(Scene { kind: .Animation, name: "comet" }, 0) == ["rgb", "animate", "comet"]
-    assert apply_args(Scene { kind: .Profile, name: "gaming" }, 0) == ["profile", "load", "gaming"]
+    // Always with the timeout that the System screen shows.
+    assert apply_args(Scene { kind: .Profile, name: "gaming" }, 0) == ["profile", "load", "--timeout", "0", "gaming"]
     let a = at_scenes()
     assert runs(a.act(.Apply { scene: Scene { kind: .Design, name: "coding" } }, 0)) == ["rgb design coding"]
 }
@@ -234,11 +236,19 @@ test "clicking a scene, its delete mark and a filter" {
     let .Some(at) = find(t, "Coding") else { fail std.NotFound {} }
     assert action_for(mouse(terminal.MOUSE_PRESS, at.0, at.1), a, mut t.rt) == .Some(Action.Apply { scene: Scene { kind: .Design, name: "coding" } })
     let .Some(mark) = find(t, "×") else { fail std.NotFound {} }
-    // `default` is what comes back at login, so it has no mark.
     assert action_for(mouse(terminal.MOUSE_PRESS, mark.0, mark.1), a, mut t.rt) == .Some(Action.AskDelete { name: "gaming" })
     let _ = a.act(.ShowKind { kind: .Some(.Design) }, 0)
     let some = screen_of(a, 80, 40)
     assert some.contains("Coding") && !some.contains("Comet")
+}
+
+test "nothing saved yet" {
+    let a = ready()
+    let _ = a.act(.Go { screen: .Scenes }, 0)
+    let _ = a.receive(Event.Scenes { list: [Scene { kind: .Design, name: "coding" }] })
+    let _ = a.act(.ShowKind { kind: .Some(.Profile) }, 0)
+    let t = screen_of(a, 60, 20)
+    assert t.contains("No profiles yet") && !t.contains("Nothing matches")
 }
 
 test "typing a filter" {

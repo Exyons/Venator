@@ -1,6 +1,7 @@
 # Venator for Linux
 
-Control lighting, power and charging on the **Acer Predator Helios 16**. Use Venator’s terminal interface or run commands from a script.
+Control lighting, power and charging on the **Acer Predator Helios 16**.
+These guides cover [Venator v1.1.1](https://github.com/Exyons/Venator/releases/tag/v1.1.1).
 
 [Install Venator](INSTALL.md) ·
 [Check your model](MODELS.md)
