@@ -44,6 +44,32 @@ Save your copy in `~/.config/venator/animations/`.
 
 <!-- presets: animations -->
 
+## Lightbar zones
+
+Save a red, white and blue preset for the PH16-71 rear lightbar. The
+three colours run from left to right. Omitting the `keyboard` section
+keeps the keys unchanged.
+
+Save as `~/.config/venator/designs/unified/tricolour.json`.
+
+```json
+{
+  "name": "tricolour",
+  "lightbar": {
+    "mode": "zones",
+    "zone_colors": "ff0000 ffffff 0000ff",
+    "brightness": 150
+  }
+}
+```
+
+```bash
+venator unified apply tricolour
+```
+
+For a quick change, [set the zones from the terminal](03-lightbar.md#control-each-lightbar-zone).
+For movement, [pulse the middle zone in Python](05-custom-effects.md#animate-one-lightbar-zone).
+
 ## Lightbar animations
 
 `rainbow_cycle.py` changes the colour of the whole strip.

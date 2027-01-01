@@ -10,18 +10,44 @@ venator lightbar status
 venator lightbar modes                       # list effect modes
 venator lightbar set --mode static --color 00ffcc --brightness 150
 venator lightbar mode breathing
-venator lightbar zones ff0000 00ff00 0000ff   # one colour per zone
 venator lightbar off
 venator lightbar wake                         # recover a stuck-off bar
 ```
 
 `set` updates several fields together. Brightness and speed both accept
-0–255. The `zones` command takes three six-digit colours in **left, middle,
-right** order. Choose a single mode such as `static` to colour the entire
-bar again.
+0–255. Choose `static` to give the whole bar one colour.
 
-See [how to colour three zones in a theme](05-custom-effects.md#a-theme-for-both-lights)
-or [animate the bar in Python](05-custom-effects.md#animate-the-lightbar).
+## Control each lightbar zone
+
+On the PH16-71, `venator lightbar zones` takes three six-digit RGB colours
+in **left, middle, right** order. The keyboard keeps its current settings.
+To check that your lightbar reports three zones, run this command.
+
+```bash
+cat /sys/class/venator/lightbar0/zone_count
+```
+
+If the result is `0`, the driver reports no separate zones. If it is `3`,
+set the left zone to red, the middle to green and the right to blue.
+The brightness setting applies to all three.
+
+```bash
+venator lightbar zones ff0000 00ff00 0000ff --brightness 150
+```
+
+To change **only the middle zone** to white, keep the first and last
+colours and replace the second with `ffffff`.
+
+```bash
+venator lightbar zones ff0000 ffffff 0000ff --brightness 150
+```
+
+Each command sends all three colours. If you started with different
+colours, run `venator lightbar status` and copy the two values you want
+to keep from `zone_colors`. Use `000000` for any zone you want dark.
+
+You can also [save the three colours as a theme](12-examples.md#lightbar-zones)
+or [animate just the middle zone in Python](05-custom-effects.md#animate-one-lightbar-zone).
 
 ## Match both lights
 

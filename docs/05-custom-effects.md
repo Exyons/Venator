@@ -12,6 +12,7 @@ includes a complete file and the command to run it. For the code behind
 | [Pulse the whole keyboard](#a-python-animation) | `pulse.py` | Changes every key together |
 | [Pulse the arrow keys](#animate-specific-keys) | `arrows.py` | Calls `render` for every frame |
 | [Fade the rear lightbar](#animate-the-lightbar) | `tide.py` | Sends each `step` to the bar |
+| [Pulse the middle lightbar zone](#animate-one-lightbar-zone) | `centre_pulse.py` | Keeps the left and right colours steady |
 | [Pair the keyboard with three zones](#a-theme-for-both-lights) | `lagoon.json` | Applies settings to both devices once |
 | [Fade both lights together](#animate-both-lights) | `ember.py` | Sends each `step` to both devices |
 
@@ -189,7 +190,46 @@ venator lightbar anim tide --timeout 12
 
 The script runs in the foreground for three cycles. Press **Ctrl+C**
 to finish early. The bar turns off when the animation ends. This command
-sets one colour across the bar. Use a theme for separate zones.
+sets one colour across the bar.
+
+## Animate one lightbar zone
+
+On a [three-zone lightbar](03-lightbar.md#control-each-lightbar-zone),
+keep the left side red and the right side blue while the middle fades
+from dark to white and back every four seconds.
+
+Use `unified anim` for this example. In v1.1.1 it reads `zone_colors`,
+while `lightbar anim` only handles a single colour for the strip.
+Returning just the `lightbar` section leaves the keyboard alone.
+
+Save as `~/.config/venator/animations/unified/centre_pulse.py`.
+
+```python
+import math
+
+NAME = "centre_pulse"
+FPS = 6
+
+def step(t):
+    level = round(255 * (1 - math.cos(math.tau * t / 4)) / 2)
+    middle = f"{level:02x}" * 3
+    return {
+        "lightbar": {
+            "mode": "zones",
+            "zone_colors": f"ff0000 {middle} 0000ff",
+            "brightness": 150
+        }
+    }
+```
+
+```bash
+venator unified anim centre_pulse --timeout 12
+```
+
+Each frame repeats the same two hexadecimal digits for red, green and
+blue to make a shade of grey. Only the middle colour changes. The shared
+brightness stays at 150. After three cycles or **Ctrl+C**, the bar holds
+its last colours. Run `venator lightbar off` to switch it off.
 
 ## A theme for both lights
 

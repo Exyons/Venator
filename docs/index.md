@@ -23,7 +23,7 @@ turn both lights off. [See the code for these themes](12-examples.md#unified-the
 | --- | --- |
 | Explore the controls | [Terminal interface](01-terminal.md) |
 | Highlight WASD or display an image | [Keyboard lighting](02-keyboard.md) |
-| Set three separate colours behind the screen | [Lightbar and themes](03-lightbar.md) |
+| Set three separate colours behind the screen | [Lightbar zones](03-lightbar.md#control-each-lightbar-zone) |
 | Bring my settings back at login | [Profiles and services](04-profiles.md) |
 | Write a design or animation | [Custom effects](05-custom-effects.md) |
 | Copy and adapt a built-in preset | [Lighting examples](12-examples.md) |
