@@ -5,6 +5,11 @@ repo_url: https://github.com/Exyons/Venator
 repo_name: Exyons/Venator
 edit_uri: edit/main/docs/
 site_dir: build/docs
+hooks:
+  - docs_hooks.py
+watch:
+  - cli/designs
+  - cli/animations
 exclude_docs: |
   superpowers/
 validation:
@@ -43,6 +48,7 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+  - pymdownx.details
   - pymdownx.highlight
   - pymdownx.superfences
 
@@ -62,6 +68,7 @@ nav:
       - Lightbar and themes: 03-lightbar.md
       - Profiles and login: 04-profiles.md
       - Custom effects: 05-custom-effects.md
+      - Lighting examples: 12-examples.md
   - System:
       - Power and cooling: 06-power.md
       - Battery and USB: 07-battery.md

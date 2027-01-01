@@ -15,7 +15,7 @@ venator unified apply rainbow
 ```
 
 Use `venator unified list` to see every theme or `venator unified apply off` to
-turn both lights off.
+turn both lights off. [See the code for these themes](12-examples.md#unified-themes).
 
 ## Find a guide
 
@@ -26,6 +26,7 @@ turn both lights off.
 | Set three separate colours behind the screen | [Lightbar and themes](03-lightbar.md) |
 | Bring my settings back at login | [Profiles and services](04-profiles.md) |
 | Write a design or animation | [Custom effects](05-custom-effects.md) |
+| Copy and adapt a built-in preset | [Lighting examples](12-examples.md) |
 | Switch profiles when I unplug | [Power and cooling](06-power.md) |
 | Cap the battery at 80% or charge a phone while shut down | [Battery and USB](07-battery.md) |
 | Replace the startup image | [Boot logo and display](08-boot-logo.md) |

@@ -36,6 +36,7 @@ venator battery info
 ## Guides
 
 - [Use the terminal interface](docs/01-terminal.md) or [paint individual keys](docs/02-keyboard.md).
+- [Write a custom design or animation](docs/05-custom-effects.md).
 - [Match the lightbar to the keyboard](docs/03-lightbar.md) and [restore settings at login](docs/04-profiles.md).
 - [Switch modes on battery power](docs/06-power.md), [limit charging](docs/07-battery.md) or [change the boot logo](docs/08-boot-logo.md).
 - [Troubleshoot](docs/09-troubleshooting.md), [uninstall](docs/INSTALL.md#uninstall) or [contribute](docs/11-contributing.md).

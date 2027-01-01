@@ -20,6 +20,9 @@ venator lightbar wake                         # recover a stuck-off bar
 right** order. Choose a single mode such as `static` to colour the entire
 bar again.
 
+See [how to colour three zones in a theme](05-custom-effects.md#a-theme-for-both-lights)
+or [animate the bar in Python](05-custom-effects.md#animate-the-lightbar).
+
 ## Match both lights
 
 ```bash
@@ -36,6 +39,9 @@ venator unified apply ocean
 | `cyber-mauve` | Breathing magenta keys with a neon bar |
 | `red-alert` | Both stay red |
 | `off` | Both switch off |
+
+[View the JSON for every theme](12-examples.md#unified-themes) to change
+the colours and effects yourself.
 
 With a built-in keyboard effect or solid colour selected, save your own
 combination and recall it later.
@@ -63,4 +69,6 @@ venator unified anim rainbow_sync
 
 For just the rear strip, run `venator lightbar anim list`, then replace
 `list` with a name. Use `venator unified apply off` to switch off both
-lights after an animation.
+lights after an animation. Copy the source for
+[lightbar animations](12-examples.md#lightbar-animations) or
+[unified animations](12-examples.md#unified-animations).

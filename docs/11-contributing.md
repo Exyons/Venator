@@ -45,6 +45,11 @@ Add new pages to `mkdocs.yml` and link them from [the guide index](index.md).
 Keep internal links relative so they work in GitHub’s Markdown viewer too.
 The `docs/superpowers/` planning files stay out of the published site.
 
+The [lighting examples](12-examples.md) come from `cli/designs/` and
+`cli/animations/`. At build time `docs_hooks.py` reads the files as text
+and adds the commands and source to the page. Edit a preset in its
+original folder to update the example.
+
 Run `python -m mkdocs build --strict` before submitting. This checks the
 build and writes the static site to `build/docs/`. Commit the sources only.
 
@@ -52,8 +57,8 @@ build and writes the static site to `build/docs/`. Commit the sources only.
 
 In the repository’s **Settings → Pages**, select **GitHub Actions** as the
 publishing source. The [documentation workflow](https://github.com/Exyons/Venator/blob/main/.github/workflows/docs.yml)
-checks documentation pull requests. Changes to the docs, configuration,
-dependencies or workflow on `main` build and deploy to
+checks documentation pull requests. Changes to the docs, presets, build hook,
+configuration, dependencies or workflow on `main` build and deploy to
 [GitHub Pages](https://exyons.github.io/Venator/). For a manual deployment,
 run the Documentation workflow on `main`. See
 [GitHub’s workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).

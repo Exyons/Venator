@@ -66,7 +66,9 @@ and resumes it when you type. The range is 0–60 seconds. Zero disables
 Venator’s idle timer. The timer needs access to keyboard events through
 the `input` group.
 
-See [Custom effects](05-custom-effects.md) to write a new design or animation.
+Copy a [bundled design](12-examples.md#keyboard-designs) or
+[animation](12-examples.md#keyboard-animations), or
+[write your own effect](05-custom-effects.md).
 
 ## Stage several changes
 

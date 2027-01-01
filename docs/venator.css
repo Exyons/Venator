@@ -41,6 +41,19 @@
 .md-typeset table:not([class]) { font-size: .72rem; }
 .md-typeset :focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: 3px; }
 
+.md-typeset details.example {
+  font-size: .8rem;
+  margin-block: .55rem;
+  border-color: var(--md-default-fg-color--lighter);
+}
+.md-typeset details.example summary code {
+  font-size: .72rem;
+  background: transparent;
+}
+.md-typeset details.example pre > code {
+  padding: .7rem;
+}
+
 #venator-for-linux {
   font-size: clamp(1.7rem, 4vw, 2.5rem);
   letter-spacing: -.045em;
