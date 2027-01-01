@@ -132,6 +132,7 @@
 }
 .themes button {
   display: flex;
+  color: inherit;
   align-items: center;
   gap: .28rem;
   padding: .3rem .38rem;
